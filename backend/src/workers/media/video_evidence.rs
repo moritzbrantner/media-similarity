@@ -558,6 +558,37 @@ mod tests {
         true
     }
 
+    /// The end of the last presented packet (`pts + duration`) in stream
+    /// ticks. The encoder chooses that final duration (ffmpeg 8 gives the last
+    /// frame of this source 1,800 ticks, older releases 900), so the scene end
+    /// is read from the file rather than assumed.
+    fn last_packet_end(path: &Path) -> i64 {
+        let output = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "packet=pts,duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let (pts, duration) = line.split_once(',')?;
+                Some(pts.parse::<i64>().ok()? + duration.parse::<i64>().ok()?)
+            })
+            .max()
+            .unwrap()
+    }
+
     #[test]
     fn real_vfr_scene_cut_keeps_original_integer_90000hz_pts_through_consumer() {
         let temp = tempfile::tempdir().unwrap();
@@ -576,7 +607,9 @@ mod tests {
         assert_eq!(scene_a.start.timestamp.pts, 0);
         assert_eq!(scene_a.end.timestamp.pts, 18_000);
         assert_eq!(scene_b.start.timestamp.pts, 18_000);
-        assert_eq!(scene_b.end.timestamp.pts, 90_000);
+        let source_end = last_packet_end(&path);
+        assert!((90_000..=90_900).contains(&source_end), "{source_end}");
+        assert_eq!(scene_b.end.timestamp.pts, source_end);
         for boundary in [
             scene_a.start.timestamp,
             scene_a.end.timestamp,
