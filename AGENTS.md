@@ -2,7 +2,7 @@
 
 ## Project Purpose
 
-Native Rust media similarity service with a React/Vite frontend. The backend indexes local image, GIF, video, and audio sources, writes thumbnails/uploads under local data directories, stores vectors in Qdrant, and serves the checked-in static frontend bundle.
+Native Rust media similarity service with a React/Vite frontend. The backend indexes local image, GIF, video, and audio sources, writes thumbnails/uploads under local data directories, stores vectors in Qdrant, and serves the static frontend bundle built by `bun run build`.
 
 ## Authority boundaries
 
@@ -19,7 +19,7 @@ Machine-readable in `.repository.toml` (`[architecture]`); keep both lists ident
 - `backend/src/workers/`: Rust worker modules for indexing, search, sources, media decoding/analysis, OCR, face/voice handling, thumbnails, and embeddings. These are modules inside the single backend process, not separate containers.
 - `backend/tests/`: Rust integration tests.
 - `frontend/`: React, TypeScript, Tailwind, and React Query frontend source.
-- `frontend/dist/`: Vite build output served by the Rust backend. This is generated and checked in; update it with `bun run build`, not by manual edits.
+- `frontend/dist/`: Vite build output served by the Rust backend. It is generated and ignored, not committed: run `bun run build` before serving the UI from the backend. With frontend serving enabled and no built bundle, the backend refuses to start.
 - `tests/e2e/`: Playwright UI tests. API and thumbnail routes are mocked in the tests.
 - `.github/workflows/verify.yml`: canonical CI for frontend format/build, Storybook, browser acceptance, Rust clippy/tests, and Qdrant integration smoke.
 - `docker-compose.yml`: Local app, Qdrant, seed-data, and Rust test containers.
@@ -73,8 +73,7 @@ CI intentionally keeps frontend and Rust jobs separate. Do not change existing `
 
 - `bun.lock` and `backend/Cargo.lock`: update only through the package manager.
 - `.cargo/config.toml`: generated source-mode state; never commit it.
-- `frontend/dist/**`: generated Vite output; update with `bun run build`.
-- `node_modules/`, `backend/target/`, `data/`, `backend/data/`, `sample-images/`, `uploads/`, `thumbnails/`, `playwright-report/`, `test-results/`, and `benchmarks/results/`: local/generated directories that should stay ignored.
+- `frontend/dist/`, `node_modules/`, `backend/target/`, `data/`, `backend/data/`, `sample-images/`, `uploads/`, `thumbnails/`, `playwright-report/`, `test-results/`, and `benchmarks/results/`: local/generated directories that should stay ignored.
 - `.env` and `.env.local`: local configuration. Keep `.env.example` checked in.
 
 ## Search And Orientation
@@ -88,7 +87,7 @@ CI intentionally keeps frontend and Rust jobs separate. Do not change existing `
 - `bun dev` starts Docker Compose and leaves containers running.
 - `docker compose up --build -d` can rebuild the Rust app image.
 - `cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings` and `cargo test --manifest-path backend/Cargo.toml` exercise the active dependency mode.
-- `bun run build` rewrites the checked-in static frontend bundle under `frontend/dist`.
+- `bun run build` writes the ignored static frontend bundle under `frontend/dist`.
 - Seed commands can download sample face images into `sample-images/`.
 
 Python support and PyO3 extension packaging have been removed. Do not add Python package entrypoints or Python benchmark/test harnesses unless the project explicitly reintroduces them.

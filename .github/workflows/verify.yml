@@ -117,14 +117,9 @@ jobs:
       - name: Build Storybook
         run: bun run storybook:build
 
-      - name: Build frontend into temporary directory
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/image-similarity-service-frontend-dist
-          bunx vite build --outDir /tmp/image-similarity-service-frontend-dist
-
-      - name: Compare checked-in frontend bundle
-        run: diff -qr frontend/dist /tmp/image-similarity-service-frontend-dist
+      # frontend/dist is build output (not committed); later steps serve it.
+      - name: Build frontend
+        run: bunx vite build
 
       - name: Install Playwright Chromium
         run: bunx playwright install chromium --with-deps
