@@ -20,3 +20,6 @@ storybook-static/
 .unlighthouse/
 .artifacts/
 experiments/**/*.local.json
+
+# Vite build output; build with `bun run build`
+/frontend/dist/

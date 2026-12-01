@@ -517,7 +517,7 @@ bun run test:service:smoke -- --disposable
 | `bun run test:sample` | Run sample-corpus tests. |
 | `bun run verify` | Full local confidence check. |
 
-`frontend/dist` is generated Vite output that is intentionally checked in for the Rust service to serve. Update it only by running `bun run build`.
+`frontend/dist` is generated Vite output and is not committed. Run `bun run build` before the Rust service serves the UI (`FRONTEND_SERVING_ENABLED`, on by default). Without a built bundle, the service refuses to start with instructions. `bun dev` uses Vite instead, and the Docker image builds the bundle itself.
 
 ### Full Verification
 
@@ -614,7 +614,7 @@ Start or refresh only Qdrant for the local dev server:
 bun run dev:containers
 ```
 
-Build the frontend into the checked-in frontend dist directory:
+Build the frontend into the ignored `frontend/dist` directory that the backend serves:
 
 ```bash
 bun run build

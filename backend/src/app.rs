@@ -25,6 +25,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&settings.upload_dir)?;
 
     let static_dir = static_dir();
+    ensure_frontend_built(&settings, &static_dir)?;
     let app_state = Arc::new(AppState::new(settings.clone()));
     lifecycle::initialize_startup_index_job(app_state.clone(), &settings);
     lifecycle::initialize_background_services(app_state.clone());
@@ -43,6 +44,23 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(lifecycle::shutdown_signal(app_state))
         .await?;
     Ok(())
+}
+
+/// The frontend bundle is build output and is not committed, so serving it
+/// requires `bun run build` (or a FRONTEND_DIST_DIR pointing at a built
+/// bundle). Refuse to start instead of serving a missing UI.
+fn ensure_frontend_built(
+    settings: &Settings,
+    static_dir: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !settings.frontend_serving_enabled || static_dir.join("index.html").is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "frontend serving is enabled but {} has no index.html. Build the frontend with `bun run build`, point FRONTEND_DIST_DIR at a built bundle, or set FRONTEND_SERVING_ENABLED=false for an API-only run.",
+        static_dir.display()
+    )
+    .into())
 }
 
 fn static_dir() -> PathBuf {
