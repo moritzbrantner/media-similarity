@@ -19,7 +19,7 @@ audio-analysis-transcription = { package = "moenarch-audio-analysis-transcriptio
 image-analysis-core = { package = "moenarch-image-analysis-core", version = "0.1.0" }
 image-analysis-io = { package = "moenarch-image-analysis-io", version = "0.1.0" }
 image-analysis-processing = { package = "moenarch-image-analysis-processing", version = "0.1.0" }
-jobs-core = { package = "moenarch-jobs-core", version = "0.1.1" }
+jobs-core = { package = "moenarch-jobs-core", version = "0.2" }
 metastrip = "0.1"
 model-runtime = { package = "moenarch-model-runtime", version = "0.1.0" }
 runtime-onnx = { package = "moenarch-runtime-onnx", version = "0.1.0", features = ["onnxruntime"] }
@@ -50,7 +50,7 @@ video-analysis-split = { package = "moenarch-video-analysis-split", version = "0
 walkdir = "2"
 object_store = { version = "0.14.0", features = ["aws"] }
 futures-util = "0.3"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", features = ["serde"] }
 notify = "8.2.0"
 image-analysis-embeddings = { package = "moenarch-image-analysis-embeddings", version = "0.1.0", features = ["onnx"] }
 image-analysis-detection = { package = "moenarch-image-analysis-detection", version = "0.1.0", features = ["onnx"] }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::Json;
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::Deserialize;
 
 use super::{ApiError, AppState};
@@ -80,7 +80,7 @@ pub async fn preview_album(
     Json(request): Json<EditableSmartAlbum>,
 ) -> Result<Json<SmartAlbumResultsResponse>, ApiError> {
     let request = validate_editable_album(request).map_err(ApiError::bad_request)?;
-    let now = Utc::now().to_rfc3339();
+    let now = Timestamp::now().to_string();
     let album = SmartAlbum {
         id: "preview".to_string(),
         name: request.name,

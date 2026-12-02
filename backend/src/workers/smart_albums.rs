@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -269,7 +269,7 @@ fn sorted_albums(mut albums: Vec<SmartAlbum>) -> Vec<SmartAlbum> {
 }
 
 fn timestamp() -> String {
-    Utc::now().to_rfc3339()
+    Timestamp::now().to_string()
 }
 
 #[allow(dead_code)]

@@ -241,8 +241,8 @@ fn capture_time(image: &ImagePayload) -> f64 {
         .photo_metadata
         .as_ref()
         .and_then(|metadata| metadata.capture_time.as_deref())
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.timestamp() as f64)
+        .and_then(|value| value.parse::<jiff::Timestamp>().ok())
+        .map(|value| value.as_second() as f64)
         .unwrap_or(0.0)
 }
 

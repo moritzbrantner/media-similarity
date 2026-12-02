@@ -616,7 +616,7 @@ mod indexer_planning_tests {
             committed_point_ids: point_ids.into_iter().map(str::to_string).collect(),
             current_part: None,
             error: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 }

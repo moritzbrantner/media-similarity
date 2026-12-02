@@ -50,10 +50,12 @@ fn add_media_filter_payload_fields(payload: &mut Value, media: &ImagePayload) {
 }
 
 pub(crate) fn parse_capture_time_epoch(value: &str) -> Option<f64> {
-    chrono::DateTime::parse_from_rfc3339(value)
+    // Capture times are RFC 3339 strings with an explicit offset.
+    value
+        .parse::<jiff::Timestamp>()
         .ok()
-        .map(|datetime| {
-            datetime.timestamp() as f64
-                + f64::from(datetime.timestamp_subsec_nanos()) / 1_000_000_000.0
+        .map(|timestamp| {
+            timestamp.as_second() as f64
+                + f64::from(timestamp.subsec_nanosecond()) / 1_000_000_000.0
         })
 }

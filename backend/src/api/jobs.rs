@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::Json;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use jobs_core::{
     JobArtifact, JobEvent, JobEventKind, JobFailure, JobId, JobLogEntry, JobLogLevel, JobProgress,
     JobSnapshot, JobSpec, JobStatus,
@@ -56,7 +56,7 @@ impl From<JobLogLevel> for ApiJobLogLevel {
 
 #[derive(Debug, Serialize)]
 pub struct ApiJobLogEntry {
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
     level: ApiJobLogLevel,
     message: String,
 }
@@ -78,9 +78,9 @@ pub struct ApiJobSnapshot {
     pub progress: Option<JobProgress>,
     pub logs: Vec<ApiJobLogEntry>,
     pub artifacts: Vec<JobArtifact>,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
     pub failure: Option<JobFailure>,
     pub metadata: BTreeMap<String, String>,
 }
@@ -136,7 +136,7 @@ impl From<JobEventKind> for ApiJobEventKind {
 pub struct ApiJobEvent {
     job_id: JobId,
     sequence: u64,
-    timestamp: DateTime<Utc>,
+    timestamp: Timestamp,
     kind: ApiJobEventKind,
 }
 

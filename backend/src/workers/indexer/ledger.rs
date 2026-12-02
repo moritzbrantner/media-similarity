@@ -3,7 +3,7 @@ use std::fs as ledger_fs;
 use std::io::Write as LedgerWrite;
 use std::path::{Path as LedgerPath, PathBuf as LedgerPathBuf};
 
-use chrono::{DateTime as LedgerDateTime, Utc as LedgerUtc};
+use jiff::Timestamp as LedgerTimestamp;
 use jobs_core::JobContext as LedgerJobContext;
 use uuid::Uuid as LedgerUuid;
 
@@ -83,8 +83,8 @@ pub(crate) struct IndexLedgerRun {
     pub status: IndexLedgerRunStatus,
     pub collection: String,
     pub indexing_profile: String,
-    pub started_at: LedgerDateTime<LedgerUtc>,
-    pub updated_at: LedgerDateTime<LedgerUtc>,
+    pub started_at: LedgerTimestamp,
+    pub updated_at: LedgerTimestamp,
     pub totals: IndexLedgerRunTotals,
     pub sources: LedgerBTreeMap<String, IndexLedgerSource>,
 }
@@ -120,7 +120,7 @@ pub(crate) struct IndexLedgerSource {
     pub committed_point_ids: Vec<String>,
     pub current_part: Option<IndexLedgerSourcePart>,
     pub error: Option<String>,
-    pub updated_at: LedgerDateTime<LedgerUtc>,
+    pub updated_at: LedgerTimestamp,
 }
 
 impl IndexLedgerSource {
@@ -185,7 +185,7 @@ impl IndexRunRecorder {
         totals: IndexLedgerRunTotals,
         context: Option<&LedgerJobContext>,
     ) -> Self {
-        let now = LedgerUtc::now();
+        let now = LedgerTimestamp::now();
         let recorder = Self {
             path,
             ledger: IndexingLedger {
@@ -214,7 +214,7 @@ impl IndexRunRecorder {
         sources: impl IntoIterator<Item = &'a LedgerSourceImage>,
         indexing_profile: &str,
     ) {
-        let now = LedgerUtc::now();
+        let now = LedgerTimestamp::now();
         if let Some(run) = self.ledger.active_run.as_mut() {
             run.updated_at = now;
             for source in sources {
@@ -245,7 +245,7 @@ impl IndexRunRecorder {
         completed_before_source: u64,
         total_sources: u64,
     ) {
-        let now = LedgerUtc::now();
+        let now = LedgerTimestamp::now();
         self.current_source_item_uri = Some(source.item_uri.clone());
         self.current_source_progress = Some(IndexLedgerSourceProgress {
             completed_before_source,
@@ -285,7 +285,7 @@ impl IndexRunRecorder {
                 index,
                 total,
             });
-            source.updated_at = LedgerUtc::now();
+            source.updated_at = LedgerTimestamp::now();
         });
         self.metadata("current_part", format!("{kind}:{index}/{total}"));
         self.report_source_progress(Some(&IndexLedgerSourcePart {
@@ -305,7 +305,7 @@ impl IndexRunRecorder {
             {
                 source.committed_point_ids.push(point_id.to_string());
             }
-            source.updated_at = LedgerUtc::now();
+            source.updated_at = LedgerTimestamp::now();
             source.committed_point_ids.len()
         });
         if let Some(committed) = committed {
@@ -320,7 +320,7 @@ impl IndexRunRecorder {
             source.current_part = None;
             source.error = None;
             source.committed_point_ids = point_ids.to_vec();
-            source.updated_at = LedgerUtc::now();
+            source.updated_at = LedgerTimestamp::now();
             source.committed_point_ids.len()
         });
         if let Some(committed) = committed {
@@ -350,7 +350,7 @@ impl IndexRunRecorder {
         pruned: usize,
     ) {
         if let Some(run) = self.ledger.active_run.as_mut() {
-            run.updated_at = LedgerUtc::now();
+            run.updated_at = LedgerTimestamp::now();
             run.totals.indexed = indexed;
             run.totals.skipped = skipped;
             run.totals.failed = failed;
@@ -362,7 +362,7 @@ impl IndexRunRecorder {
     pub(crate) fn finish(&mut self, status: IndexLedgerRunStatus) {
         if let Some(run) = self.ledger.active_run.as_mut() {
             run.status = status;
-            run.updated_at = LedgerUtc::now();
+            run.updated_at = LedgerTimestamp::now();
             let interrupted = run
                 .sources
                 .values()
@@ -394,7 +394,7 @@ impl IndexRunRecorder {
         self.with_current_source(|source| {
             source.status = status;
             source.error = error;
-            source.updated_at = LedgerUtc::now();
+            source.updated_at = LedgerTimestamp::now();
         });
         self.persist();
     }
@@ -405,7 +405,7 @@ impl IndexRunRecorder {
     ) -> Option<T> {
         let key = self.current_source_item_uri.as_ref()?;
         let run = self.ledger.active_run.as_mut()?;
-        run.updated_at = LedgerUtc::now();
+        run.updated_at = LedgerTimestamp::now();
         run.sources.get_mut(key).map(update)
     }
 
@@ -588,8 +588,8 @@ mod tests {
             status: IndexLedgerRunStatus::Running,
             collection: "collection".to_string(),
             indexing_profile: "profile".to_string(),
-            started_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
             totals: IndexLedgerRunTotals::default(),
             sources: Default::default(),
         }
@@ -610,7 +610,7 @@ mod tests {
             committed_point_ids,
             current_part: None,
             error: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 
