@@ -46,7 +46,7 @@ jobs:
           test "$(git -C ../asset-tooling rev-parse HEAD)" = "$revision"
 
       - name: Ensure FFmpeg media runtime is available
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@c4d417f563d492366f7190d4657d1f83261495f1 # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@f3d0544663867f78146c47d6d3d395afc6b5d31e # main
         with:
           packages: ffmpeg
 

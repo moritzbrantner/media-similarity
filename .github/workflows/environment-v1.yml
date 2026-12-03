@@ -31,7 +31,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install declared system packages
-        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@c4d417f563d492366f7190d4657d1f83261495f1 # main
+        uses: moritzbrantner/reusable-workflows/.github/actions/install-system-packages@f3d0544663867f78146c47d6d3d395afc6b5d31e # main
         with:
           environment_file: .repository-environment.toml
 
