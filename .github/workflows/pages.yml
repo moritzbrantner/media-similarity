@@ -40,7 +40,7 @@ jobs:
         uses: moritzbrantner/reusable-workflows/.github/actions/install-verified-wasm-cli@5e4c334179c59bbc4a4768bf033ff1d27cd89c0c
         with:
           tool: wasm-pack
-          version: "0.15.0"
+          version: "0.15.1"
 
       - name: Check WASM formatting
         run: cargo fmt --manifest-path wasm/similarity/Cargo.toml -- --check
