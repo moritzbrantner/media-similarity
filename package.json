@@ -72,7 +72,7 @@
     "react-router": "^8.1.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "@storybook/addon-docs": "10.6.10",
     "@storybook/react-vite": "10.6.10",
     "@tailwindcss/vite": "4.3.5",
