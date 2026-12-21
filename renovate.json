@@ -3,5 +3,21 @@
   "extends": [
     "github>moritzbrantner/coding-agent-conventions"
   ],
-  "platformAutomerge": true
+  "platformAutomerge": true,
+  "packageRules": [
+    {
+      "description": "Cargo git dependencies pinned by rev that also declare a version: Renovate looks the version up as a git tag, and media-intelligence and search-engine have no tags, so the lookup fails ('Package lookup failures'). Update these rev pins manually.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "matchPackageNames": [
+        "https://github.com/moritzbrantner/media-intelligence",
+        "https://github.com/moritzbrantner/search-engine"
+      ],
+      "enabled": false
+    }
+  ]
 }
