@@ -51,7 +51,7 @@ function installFetchMocks(parameter: unknown) {
   }
 
   window.fetch = async (input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = requestUrl(input);
     const method = (init?.method ?? "GET").toUpperCase();
     const mock = mocks.find(
       (item) => url.includes(item.url) && (item.method ?? "GET").toUpperCase() === method,
@@ -69,6 +69,13 @@ function installFetchMocks(parameter: unknown) {
       status: mock.status ?? 200,
     });
   };
+}
+
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") {
+    return input;
+  }
+  return input instanceof URL ? input.href : input.url;
 }
 
 function isApiMock(value: unknown): value is StorybookApiMock {

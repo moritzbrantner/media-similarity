@@ -114,18 +114,7 @@ export function ResultCard({
           {image.duration_ms ? (
             <Metric label="Duration" value={formatDuration(image.duration_ms)} />
           ) : null}
-          {image.pdf_page_number ? (
-            <Metric
-              label="PDF page"
-              value={
-                image.pdf_page_count
-                  ? `${image.pdf_page_number} of ${image.pdf_page_count}`
-                  : image.pdf_page_number
-              }
-            />
-          ) : image.pdf_page_count ? (
-            <Metric label="PDF pages" value={image.pdf_page_count} />
-          ) : null}
+          <PdfPageMetric image={image} />
           {image.audio_analysis ? (
             <Metric
               label="Speech"
@@ -209,4 +198,25 @@ export function ResultCard({
       </div>
     </article>
   );
+}
+
+function PdfPageMetric({ image }: { image: ResultCardData["image"] }) {
+  if (image.pdf_page_number) {
+    return (
+      <Metric
+        label="PDF page"
+        value={
+          image.pdf_page_count
+            ? `${image.pdf_page_number} of ${image.pdf_page_count}`
+            : image.pdf_page_number
+        }
+      />
+    );
+  }
+
+  if (image.pdf_page_count) {
+    return <Metric label="PDF pages" value={image.pdf_page_count} />;
+  }
+
+  return null;
 }

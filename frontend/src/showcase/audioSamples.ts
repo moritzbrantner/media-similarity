@@ -136,6 +136,16 @@ function wavBlob(samples: Float32Array): Blob {
   return new Blob([bytes], { type: "audio/wav" });
 }
 
+function familyAccent(family: string): string {
+  if (family === "Low pulse") {
+    return "#4ba7c7";
+  }
+  if (family === "High chime") {
+    return "#e3a846";
+  }
+  return "#779b83";
+}
+
 function waveformPreview(samples: Float32Array, family: string): string {
   const canvas = document.createElement("canvas");
   canvas.width = 640;
@@ -146,8 +156,7 @@ function waveformPreview(samples: Float32Array, family: string): string {
     throw new Error("Canvas 2D is unavailable in this browser");
   }
 
-  const accent =
-    family === "Low pulse" ? "#4ba7c7" : family === "High chime" ? "#e3a846" : "#779b83";
+  const accent = familyAccent(family);
   context.fillStyle = "#111827";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.strokeStyle = "#263244";

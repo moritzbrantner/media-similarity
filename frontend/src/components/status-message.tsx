@@ -52,6 +52,32 @@ export function StatusMessage({
   );
 }
 
+export function IndexResultMessage({
+  indexError,
+  lastIndex,
+}: {
+  indexError: Error | null;
+  lastIndex: IndexResponse | null;
+}) {
+  if (indexError) {
+    return (
+      <Message icon={<AlertCircle className="size-4" />} text={indexError.message} tone="error" />
+    );
+  }
+
+  if (lastIndex) {
+    return (
+      <Message
+        icon={<CheckCircle2 className="size-4" />}
+        text={formatIndexSummary(lastIndex)}
+        tone={lastIndex.failed > 0 ? "warn" : "ok"}
+      />
+    );
+  }
+
+  return null;
+}
+
 export function Message({
   icon,
   text,

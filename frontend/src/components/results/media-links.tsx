@@ -95,16 +95,7 @@ export function PdfLinks({ image }: { image: SearchResult["image"] }) {
 
   return (
     <div className="grid gap-2">
-      {image.pdf_page_number ? (
-        <div className="rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700">
-          Page {image.pdf_page_number}
-          {image.pdf_page_count ? ` of ${image.pdf_page_count}` : ""}
-        </div>
-      ) : image.pdf_page_count ? (
-        <div className="rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700">
-          {image.pdf_page_count} page(s)
-        </div>
-      ) : null}
+      <PdfPageInfo image={image} />
       <div className="flex flex-wrap gap-2">
         {image.full_pdf_url ? (
           <a
@@ -131,4 +122,25 @@ export function PdfLinks({ image }: { image: SearchResult["image"] }) {
       </div>
     </div>
   );
+}
+
+function PdfPageInfo({ image }: { image: SearchResult["image"] }) {
+  if (image.pdf_page_number) {
+    return (
+      <div className="rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700">
+        Page {image.pdf_page_number}
+        {image.pdf_page_count ? ` of ${image.pdf_page_count}` : ""}
+      </div>
+    );
+  }
+
+  if (image.pdf_page_count) {
+    return (
+      <div className="rounded-md border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700">
+        {image.pdf_page_count} page(s)
+      </div>
+    );
+  }
+
+  return null;
 }

@@ -16,8 +16,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Message } from "../../components/status-message";
-import { formatIndexSummary } from "../../indexing/summary";
+import { IndexResultMessage, Message } from "../../components/status-message";
 import type { IndexResponse, SourceConfigResponse, SourceIndexingConfig } from "../../types";
 
 export function completeIndexingConfig(indexing: SourceIndexingConfig): SourceIndexingConfig {
@@ -380,46 +379,10 @@ export function IndexingConfigurationPage({
           </div>
 
           <div className="mt-4 border-t border-neutral-200 pt-4">
-            {savePending ? (
-              <Message
-                icon={<Loader2 className="size-4 animate-spin" />}
-                text="Saving indexing configuration."
-                tone="info"
-              />
-            ) : saveError ? (
-              <Message
-                icon={<AlertCircle className="size-4" />}
-                text={saveError.message}
-                tone="error"
-              />
-            ) : saveSuccess ? (
-              <Message
-                icon={<CheckCircle2 className="size-4" />}
-                text="Saved indexing configuration."
-                tone="ok"
-              />
-            ) : (
-              <Message
-                icon={<Info className="size-4" />}
-                text="Run indexing after changing analysis settings."
-                tone="info"
-              />
-            )}
+            <IndexingSaveStatus error={saveError} pending={savePending} success={saveSuccess} />
             {indexError || lastIndex ? (
               <div className="mt-3">
-                {indexError ? (
-                  <Message
-                    icon={<AlertCircle className="size-4" />}
-                    text={indexError.message}
-                    tone="error"
-                  />
-                ) : lastIndex ? (
-                  <Message
-                    icon={<CheckCircle2 className="size-4" />}
-                    text={formatIndexSummary(lastIndex)}
-                    tone={lastIndex.failed > 0 ? "warn" : "ok"}
-                  />
-                ) : null}
+                <IndexResultMessage indexError={indexError} lastIndex={lastIndex} />
               </div>
             ) : null}
           </div>
@@ -444,6 +407,48 @@ export function IndexingConfigurationPage({
         </section>
       </aside>
     </section>
+  );
+}
+
+function IndexingSaveStatus({
+  error,
+  pending,
+  success,
+}: {
+  error: Error | null;
+  pending: boolean;
+  success: boolean;
+}) {
+  if (pending) {
+    return (
+      <Message
+        icon={<Loader2 className="size-4 animate-spin" />}
+        text="Saving indexing configuration."
+        tone="info"
+      />
+    );
+  }
+
+  if (error) {
+    return <Message icon={<AlertCircle className="size-4" />} text={error.message} tone="error" />;
+  }
+
+  if (success) {
+    return (
+      <Message
+        icon={<CheckCircle2 className="size-4" />}
+        text="Saved indexing configuration."
+        tone="ok"
+      />
+    );
+  }
+
+  return (
+    <Message
+      icon={<Info className="size-4" />}
+      text="Run indexing after changing analysis settings."
+      tone="info"
+    />
   );
 }
 

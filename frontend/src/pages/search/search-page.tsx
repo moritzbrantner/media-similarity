@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 
 import { ResultsGrid } from "../../components/results-grid";
 import { MetadataFiltersPanel, ResultSortSelect } from "./components/filter-fields";
@@ -103,6 +103,47 @@ export function SearchPage({
   sourceTypeOptions,
   tagSavingId,
 }: SearchPageProps) {
+  let resultsView: ReactNode;
+  if (searchMode === "face") {
+    resultsView = (
+      <FaceSearchResults
+        deletingId={deletingId}
+        faceResponse={faceResponse}
+        onDelete={onDelete}
+        onUpdateTags={onUpdateTags}
+        pending={searchPending}
+        tagSavingId={tagSavingId}
+      />
+    );
+  } else if (activeResponse?.scenes.length) {
+    resultsView = (
+      <SceneResultsList
+        deletingId={deletingId}
+        filters={metadataFilters}
+        onDelete={onDelete}
+        onUpdateTags={onUpdateTags}
+        onSelectScene={onSelectQueryScene}
+        scenes={activeResponse.scenes}
+        selectedSceneIndex={selectedQuerySceneIndex}
+        resultLimit={activeSearch?.limit ?? limit}
+        sortMode={resultSortMode}
+        tagSavingId={tagSavingId}
+      />
+    );
+  } else {
+    resultsView = (
+      <ResultsGrid
+        pending={searchPending}
+        results={results}
+        searched={Boolean(activeResponse)}
+        deletingId={deletingId}
+        onDelete={onDelete}
+        onUpdateTags={onUpdateTags}
+        tagSavingId={tagSavingId}
+      />
+    );
+  }
+
   return (
     <>
       <section className="grid gap-5 lg:grid-cols-[360px_minmax(0,1fr)]">
@@ -153,17 +194,13 @@ export function SearchPage({
             <div>
               <h2 className="text-lg font-semibold text-neutral-950">Results</h2>
               <p className="text-sm text-neutral-600">
-                {searchMode === "face" && faceResponse
-                  ? `${faceResponse.people.length} people, ${faceResponse.results.length} media match(es)`
-                  : activeResponse?.scenes.length
-                    ? `${activeResponse.scenes.length} scene(s), ${results.length} unique result(s)`
-                    : activeResponse
-                      ? activeResponse.query_media_kind === "text"
-                        ? `${results.length} of ${activeResponse.count} text result(s)`
-                        : `${results.length} of ${activeResponse.count} result(s), query pHash ${activeResponse.query_phash}`
-                      : searchPending
-                        ? "Searching indexed media."
-                        : "Search results will appear here."}
+                {resultsSummary({
+                  activeResponse,
+                  faceResponse,
+                  resultCount: results.length,
+                  searchMode,
+                  searchPending,
+                })}
               </p>
               {activeResponse?.query_visual_embedding_degraded ? (
                 <p className="text-sm font-medium text-amber-700">
@@ -188,43 +225,38 @@ export function SearchPage({
             <ResultSortSelect onChange={onResultSortModeChange} value={resultSortMode} />
           </div>
 
-          {searchMode === "face" ? (
-            <FaceSearchResults
-              deletingId={deletingId}
-              faceResponse={faceResponse}
-              onDelete={onDelete}
-              onUpdateTags={onUpdateTags}
-              pending={searchPending}
-              tagSavingId={tagSavingId}
-            />
-          ) : activeResponse?.scenes.length ? (
-            <SceneResultsList
-              deletingId={deletingId}
-              filters={metadataFilters}
-              onDelete={onDelete}
-              onUpdateTags={onUpdateTags}
-              onSelectScene={onSelectQueryScene}
-              scenes={activeResponse.scenes}
-              selectedSceneIndex={selectedQuerySceneIndex}
-              resultLimit={activeSearch?.limit ?? limit}
-              sortMode={resultSortMode}
-              tagSavingId={tagSavingId}
-            />
-          ) : (
-            <ResultsGrid
-              pending={searchPending}
-              results={results}
-              searched={Boolean(activeResponse)}
-              deletingId={deletingId}
-              onDelete={onDelete}
-              onUpdateTags={onUpdateTags}
-              tagSavingId={tagSavingId}
-            />
-          )}
+          {resultsView}
         </div>
       </section>
     </>
   );
+}
+
+function resultsSummary({
+  activeResponse,
+  faceResponse,
+  resultCount,
+  searchMode,
+  searchPending,
+}: {
+  activeResponse: SearchResponse | null;
+  faceResponse: FaceSearchResponse | null;
+  resultCount: number;
+  searchMode: SearchMode;
+  searchPending: boolean;
+}) {
+  if (searchMode === "face" && faceResponse) {
+    return `${faceResponse.people.length} people, ${faceResponse.results.length} media match(es)`;
+  }
+  if (activeResponse?.scenes.length) {
+    return `${activeResponse.scenes.length} scene(s), ${resultCount} unique result(s)`;
+  }
+  if (activeResponse) {
+    return activeResponse.query_media_kind === "text"
+      ? `${resultCount} of ${activeResponse.count} text result(s)`
+      : `${resultCount} of ${activeResponse.count} result(s), query pHash ${activeResponse.query_phash}`;
+  }
+  return searchPending ? "Searching indexed media." : "Search results will appear here.";
 }
 
 function FaceSearchResults({

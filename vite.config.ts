@@ -2,8 +2,15 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+function basePath(command: "build" | "serve", mode: string) {
+  if (command === "serve") {
+    return "/";
+  }
+  return mode === "github-pages" ? "/media-similarity/" : "/static/";
+}
+
 export default defineConfig(({ command, mode }) => ({
-  base: command === "serve" ? "/" : mode === "github-pages" ? "/media-similarity/" : "/static/",
+  base: basePath(command, mode),
   define: {
     __MEDIA_SIMILARITY_SHOWCASE__: JSON.stringify(mode === "github-pages"),
   },
