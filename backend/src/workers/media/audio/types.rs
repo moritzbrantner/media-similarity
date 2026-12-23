@@ -23,6 +23,7 @@ use crate::domain::models::{
     AudioAnalysis, AudioRecognizedVoice, AudioSegmentGuess, AudioSpeechSegment,
     AudioTranscriptSegment,
 };
+use crate::workers::media::exposed_source::expose_source_file;
 use crate::workers::media::image_io::load_image;
 use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
 use crate::workers::media::models::{load_role_bundle, ModelRole};
@@ -245,14 +246,7 @@ pub fn expose_source_audio(
     let output_dir = settings.upload_dir.join("source-audio");
     fs::create_dir_all(&output_dir).map_err(|error| error.to_string())?;
     let output_path = output_dir.join(format!("{audio_id}.{extension}"));
-    if !output_path.exists() {
-        match fs::hard_link(path, &output_path) {
-            Ok(()) => {}
-            Err(_) => {
-                fs::copy(path, &output_path).map_err(|error| error.to_string())?;
-            }
-        }
-    }
+    expose_source_file(path, &output_path)?;
     Ok(output_path
         .file_name()
         .and_then(|name| name.to_str())

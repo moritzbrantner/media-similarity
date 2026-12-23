@@ -16,6 +16,23 @@ pub fn animated_thumbnail_path(thumbnail_dir: &Path, image_id: &str) -> PathBuf 
     thumbnail_dir.join(format!("{image_id}.gif"))
 }
 
+/// Removes the thumbnails of an item whose content is being indexed again. The file names
+/// derive from the source location, so they would otherwise keep showing the old content.
+pub fn discard_thumbnails(thumbnail_dir: &Path, image_id: &str) -> Result<(), String> {
+    for path in [
+        thumbnail_path(thumbnail_dir, image_id),
+        animated_thumbnail_path(thumbnail_dir, image_id),
+    ] {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn ensure_thumbnail(
     image: &RgbImage,
     thumbnail_dir: &Path,

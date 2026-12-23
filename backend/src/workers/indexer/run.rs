@@ -29,7 +29,9 @@ use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
 use crate::workers::media::ocr::extract_media_ocr;
 use crate::workers::media::pdf::{decode_pdf, expose_source_pdf, merge_pdf_text};
 use crate::workers::media::photo_metadata::extract_photo_metadata;
-use crate::workers::media::thumbnails::{ensure_animated_thumbnail, ensure_thumbnail};
+use crate::workers::media::thumbnails::{
+    discard_thumbnails, ensure_animated_thumbnail, ensure_thumbnail,
+};
 use crate::workers::media::video::{decode_source_video_scenes_cancellable, SourceVideoScene};
 use crate::workers::media::visual_embedding::VisualEmbeddingBackend;
 use crate::workers::sources::{build_image_sources, SourceImage, SourceUnavailable};
