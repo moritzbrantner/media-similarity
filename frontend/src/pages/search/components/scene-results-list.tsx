@@ -37,8 +37,7 @@ export function SceneResultsList({
     : [];
   const isAudioBits = scenes.some((scene) => scene.scene_kind === "audio_bit");
   const isPdfPages = scenes.some((scene) => scene.scene_kind === "pdf_page");
-  const segmentLabel = isPdfPages ? "Page" : isAudioBits ? "Bit" : "Scene";
-  const SegmentIcon = isPdfPages ? FileText : isAudioBits ? FileAudio : FileVideo;
+  const { Icon: SegmentIcon, label: segmentLabel } = segmentPresentation(isPdfPages, isAudioBits);
 
   return (
     <div className="flex flex-col gap-5">
@@ -79,20 +78,8 @@ export function SceneResultsList({
                 {selectedScene.page_label ?? `${segmentLabel} ${selectedScene.scene_index + 1}`}
               </h3>
               <p className="text-xs text-neutral-600">
-                {isPdfPages
-                  ? selectedScene.page_number
-                    ? `Page ${selectedScene.page_number}`
-                    : "PDF page"
-                  : `${formatSeconds(selectedScene.start_seconds)}-${formatSeconds(
-                      selectedScene.end_seconds,
-                    )}`}
-                {!isPdfPages && isAudioBits
-                  ? selectedScene.speaker_label
-                    ? ` · ${selectedScene.speaker_label}`
-                    : ""
-                  : !isPdfPages
-                    ? ` · frames ${selectedScene.start_frame}-${selectedScene.end_frame}`
-                    : ""}
+                {segmentPosition(selectedScene, isPdfPages)}
+                {segmentDetail(selectedScene, isPdfPages, isAudioBits)}
               </p>
             </div>
             {selectedScene.clip_url ? (
@@ -120,4 +107,31 @@ export function SceneResultsList({
       ) : null}
     </div>
   );
+}
+
+function segmentPresentation(isPdfPages: boolean, isAudioBits: boolean) {
+  if (isPdfPages) {
+    return { Icon: FileText, label: "Page" };
+  }
+  if (isAudioBits) {
+    return { Icon: FileAudio, label: "Bit" };
+  }
+  return { Icon: FileVideo, label: "Scene" };
+}
+
+function segmentPosition(scene: SearchSceneResponse, isPdfPages: boolean) {
+  if (isPdfPages) {
+    return scene.page_number ? `Page ${scene.page_number}` : "PDF page";
+  }
+  return `${formatSeconds(scene.start_seconds)}-${formatSeconds(scene.end_seconds)}`;
+}
+
+function segmentDetail(scene: SearchSceneResponse, isPdfPages: boolean, isAudioBits: boolean) {
+  if (isPdfPages) {
+    return "";
+  }
+  if (isAudioBits) {
+    return scene.speaker_label ? ` · ${scene.speaker_label}` : "";
+  }
+  return ` · frames ${scene.start_frame}-${scene.end_frame}`;
 }

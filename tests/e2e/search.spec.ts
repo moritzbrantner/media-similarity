@@ -557,10 +557,13 @@ for (const mutation of ["delete", "tag"] as const) {
           await route.fulfill({ status: 503, json: { error: "reconciliation unavailable" } });
           return;
         }
+        if (!writeCompleted) {
+          await route.fulfill({ json: baseResponse });
+          return;
+        }
         await route.fulfill({
-          json: !writeCompleted
-            ? baseResponse
-            : mutation === "delete"
+          json:
+            mutation === "delete"
               ? { ...faceSearchResponse, people: [], results: [] }
               : {
                   ...faceSearchResponse,
@@ -664,15 +667,13 @@ for (const mutation of ["delete", "tag"] as const) {
         }
       }
       await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
-      await expect
-        .poll(() => searches)
-        .toBe(
-          interaction === "submitted query" || interaction === "failed reconciliation"
-            ? 3
-            : interaction === "same mode" && mutation === "delete"
-              ? 2
-              : 1,
-        );
+      let expectedSearches = 1;
+      if (interaction === "submitted query" || interaction === "failed reconciliation") {
+        expectedSearches = 3;
+      } else if (interaction === "same mode" && mutation === "delete") {
+        expectedSearches = 2;
+      }
+      await expect.poll(() => searches).toBe(expectedSearches);
     });
   }
 }

@@ -181,8 +181,12 @@ async function installIndexJobCancelLifecycle(
   });
 
   await page.route("**/api/jobs/*/events", async (route) => {
-    const job =
-      jobPollsAfterCancel > 1 ? cancelledJob : cancelRequested ? cancellingJob : runningJob;
+    let job = runningJob;
+    if (jobPollsAfterCancel > 1) {
+      job = cancelledJob;
+    } else if (cancelRequested) {
+      job = cancellingJob;
+    }
     await route.fulfill({ json: makeJobEvents(job) });
   });
 
