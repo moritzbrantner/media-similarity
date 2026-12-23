@@ -2,6 +2,7 @@ use std::collections::BTreeMap as LedgerBTreeMap;
 use std::fs as ledger_fs;
 use std::io::Write as LedgerWrite;
 use std::path::{Path as LedgerPath, PathBuf as LedgerPathBuf};
+use std::time::Instant as LedgerInstant;
 
 use chrono::{DateTime as LedgerDateTime, Utc as LedgerUtc};
 use jobs_core::JobContext as LedgerJobContext;
@@ -167,7 +168,12 @@ pub(crate) struct IndexRunRecorder {
     context: Option<LedgerJobContext>,
     current_source_item_uri: Option<String>,
     current_source_progress: Option<IndexLedgerSourceProgress>,
+    next_progress_save: LedgerInstant,
 }
+
+/// Every save writes the whole ledger, so progress saves pause for this multiple of the time
+/// the last save took. That keeps saving near 5% of a run of any size.
+const PROGRESS_SAVE_PAUSE_FACTOR: u32 = 20;
 
 #[derive(Clone, Debug)]
 struct IndexLedgerSourceProgress {
@@ -204,6 +210,7 @@ impl IndexRunRecorder {
             context: context.cloned(),
             current_source_item_uri: None,
             current_source_progress: None,
+            next_progress_save: LedgerInstant::now(),
         };
         recorder.metadata("ledger_path", recorder.path.to_string_lossy().to_string());
         recorder
@@ -275,7 +282,7 @@ impl IndexRunRecorder {
         self.metadata("current_source_item_uri", source.item_uri.clone());
         self.metadata("committed_points", "0");
         self.report_source_progress(None);
-        self.persist();
+        self.persist_progress();
     }
 
     pub(crate) fn current_part(&mut self, kind: &str, index: usize, total: usize) {
@@ -293,7 +300,7 @@ impl IndexRunRecorder {
             index,
             total,
         }));
-        self.persist();
+        self.persist_progress();
     }
 
     pub(crate) fn committed_point(&mut self, point_id: &str) {
@@ -311,7 +318,7 @@ impl IndexRunRecorder {
         if let Some(committed) = committed {
             self.metadata("committed_points", committed.to_string());
         }
-        self.persist();
+        self.persist_progress();
     }
 
     pub(crate) fn source_completed(&mut self, point_ids: &[String]) {
@@ -328,7 +335,7 @@ impl IndexRunRecorder {
         }
         self.current_source_item_uri = None;
         self.current_source_progress = None;
-        self.persist();
+        self.persist_progress();
     }
 
     pub(crate) fn source_failed(&mut self, error: &str) {
@@ -356,7 +363,7 @@ impl IndexRunRecorder {
             run.totals.failed = failed;
             run.totals.pruned = pruned;
         }
-        self.persist();
+        self.persist_progress();
     }
 
     pub(crate) fn finish(&mut self, status: IndexLedgerRunStatus) {
@@ -396,7 +403,7 @@ impl IndexRunRecorder {
             source.error = error;
             source.updated_at = LedgerUtc::now();
         });
-        self.persist();
+        self.persist_progress();
     }
 
     fn with_current_source<T>(
@@ -409,7 +416,23 @@ impl IndexRunRecorder {
         run.sources.get_mut(key).map(update)
     }
 
-    fn persist(&self) {
+    /// Saves progress unless the last save was recent. A crash can then lose the newest
+    /// progress. That is safe: the saved ledger still lists those sources as running, so the
+    /// next run indexes them again.
+    fn persist_progress(&mut self) {
+        if LedgerInstant::now() >= self.next_progress_save {
+            self.persist();
+        }
+    }
+
+    fn persist(&mut self) {
+        let started = LedgerInstant::now();
+        self.save();
+        let finished = LedgerInstant::now();
+        self.next_progress_save = finished + (finished - started) * PROGRESS_SAVE_PAUSE_FACTOR;
+    }
+
+    fn save(&self) {
         if let Err(error) = self.ledger.save(&self.path) {
             if let Some(context) = &self.context {
                 let _ = context.warn(format!("could not save indexing ledger: {error}"));
@@ -580,6 +603,40 @@ mod tests {
         assert_eq!(source.status, IndexLedgerSourceStatus::Cancelled);
         assert_eq!(source.committed_point_ids, vec!["page-1"]);
         assert!(source.is_incomplete());
+    }
+
+    #[test]
+    fn finished_run_is_saved_completely_when_progress_saves_were_skipped() {
+        let path = temp_path("many.json");
+        let images = (0..200)
+            .map(|index| SourceImage::test_local_image(&format!("/images/{index}.jpg"), 42, 100.0))
+            .collect::<Vec<_>>();
+        let mut recorder = IndexRunRecorder::start(
+            path.clone(),
+            "run".to_string(),
+            "collection".to_string(),
+            "profile".to_string(),
+            IndexLedgerRunTotals::default(),
+            None,
+        );
+        recorder.register_pending_sources(&images, "profile");
+        let interrupted = IndexingLedger::load(&path).active_run.unwrap();
+        assert_eq!(interrupted.sources.len(), 200);
+        assert!(interrupted.sources.values().all(|s| s.is_incomplete()));
+
+        for (index, image) in images.iter().enumerate() {
+            recorder.source_started(image, "profile", index as u64, 200);
+            recorder.committed_point("point");
+            recorder.source_completed(&["point".to_string()]);
+        }
+        recorder.finish(IndexLedgerRunStatus::Completed);
+
+        let run = IndexingLedger::load(&path).active_run.unwrap();
+        assert_eq!(run.status, IndexLedgerRunStatus::Completed);
+        assert!(run.sources.values().all(|source| {
+            source.status == IndexLedgerSourceStatus::Completed
+                && source.committed_point_ids == ["point"]
+        }));
     }
 
     fn run() -> IndexLedgerRun {
