@@ -1,11 +1,7 @@
-import { Button } from "@moritzbrantner/ui";
-import { Input } from "@moritzbrantner/ui";
-import { Label } from "@moritzbrantner/ui";
-import { NativeSelect } from "@moritzbrantner/ui";
+import { Button, Input, Label, NativeSelect } from "@moritzbrantner/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, FileImage, Loader2, Plus, Save, Trash2 } from "lucide-react";
-import type { ComponentProps } from "react";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { ResultCard } from "../../components/results/result-card";
 import { Message } from "../../components/status-message";
 import {
@@ -877,14 +873,22 @@ function duplicateStatus(value: string): SmartAlbumCriteria["duplicate_status"] 
 }
 
 function gpsValue(value: string) {
-  if (value === "yes") return true;
-  if (value === "no") return false;
+  if (value === "yes") {
+    return true;
+  }
+  if (value === "no") {
+    return false;
+  }
   return null;
 }
 
 function gpsLabel(value: boolean | null) {
-  if (value === true) return "yes";
-  if (value === false) return "no";
+  if (value === true) {
+    return "yes";
+  }
+  if (value === false) {
+    return "no";
+  }
   return "all";
 }
 
@@ -898,9 +902,13 @@ function bytesToMegabytes(value: number | null) {
 }
 
 function dateSeconds(value: string, endOfDay: boolean) {
-  if (!value) return null;
+  if (!value) {
+    return null;
+  }
   const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return null;
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
   if (endOfDay) {
     date.setDate(date.getDate() + 1);
     date.setMilliseconds(date.getMilliseconds() - 1);
@@ -909,7 +917,9 @@ function dateSeconds(value: string, endOfDay: boolean) {
 }
 
 function dateInputValue(value: number | null) {
-  if (value === null) return "";
+  if (value === null) {
+    return "";
+  }
   return new Date(value * 1000).toISOString().slice(0, 10);
 }
 
