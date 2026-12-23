@@ -233,21 +233,13 @@ fn normalize_watch_root(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn index_job_is_active(state: &AppState) -> bool {
-    match state.jobs.snapshots() {
-        Ok(snapshots) => snapshots.iter().any(|snapshot| {
-            snapshot
-                .spec
-                .kind
-                .as_deref()
-                .map(|kind| kind.starts_with("index."))
-                .unwrap_or(false)
-                && !snapshot.status.is_terminal()
-        }),
-        Err(error) => {
+    state
+        .jobs
+        .has_active_kind_prefix("index.")
+        .unwrap_or_else(|error| {
             tracing::warn!(%error, "could not inspect active index jobs");
             true
-        }
-    }
+        })
 }
 
 fn spawn_watch_index_job(
