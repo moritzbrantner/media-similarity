@@ -6,7 +6,6 @@ use crate::config::Settings;
 use crate::domain::models::ImagePayload;
 use crate::domain::smart_albums::DuplicateGroupSummary;
 use crate::storage::MediaVectorStore;
-use crate::workers::media::hashing::hash_distance;
 
 const DUPLICATE_NAMESPACE: Uuid = Uuid::from_u128(0x7b9d0c8e_8117_4f5d_8f67_4ce53f9e029d);
 pub const DUPLICATE_GROUP_RECORD_CAP: usize = 20_000;
@@ -57,12 +56,16 @@ pub async fn duplicate_index_for_store(
 
 pub fn duplicate_index(threshold: u32, media: &[ImagePayload]) -> DuplicateIndex {
     let mut parents = (0..media.len()).collect::<Vec<_>>();
-    for left in 0..media.len() {
-        for right in (left + 1)..media.len() {
-            if hash_distance(&media[left].phash, &media[right].phash)
-                .map(|distance| distance <= threshold)
-                .unwrap_or(false)
-            {
+    // Parsed once: every pair is compared. Items without a valid hash match nothing.
+    let hashes = media
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| valid_phash(&item.phash))
+        .filter_map(|(index, item)| Some((index, u64::from_str_radix(&item.phash, 16).ok()?)))
+        .collect::<Vec<_>>();
+    for (position, &(left, left_hash)) in hashes.iter().enumerate() {
+        for &(right, right_hash) in &hashes[position + 1..] {
+            if (left_hash ^ right_hash).count_ones() <= threshold {
                 union(&mut parents, left, right);
             }
         }
