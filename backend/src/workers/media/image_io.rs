@@ -4,7 +4,9 @@ use std::io::{BufReader, Cursor};
 use std::path::{Component, Path, PathBuf};
 
 use image::codecs::gif::GifDecoder;
-use image::{AnimationDecoder, DynamicImage, ImageFormat, ImageReader, RgbImage};
+use image::{
+    AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage,
+};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -46,17 +48,25 @@ fn has_hidden_component(path: &Path, root: &Path) -> bool {
 }
 
 pub fn load_image(path: &Path) -> Result<RgbImage, image::ImageError> {
-    Ok(ImageReader::open(path)?
-        .with_guessed_format()?
-        .decode()?
-        .to_rgb8())
+    decode_upright(ImageReader::open(path)?)
 }
 
 pub fn load_image_bytes(raw: &[u8]) -> Result<RgbImage, image::ImageError> {
-    Ok(ImageReader::new(std::io::Cursor::new(raw))
-        .with_guessed_format()?
-        .decode()?
-        .to_rgb8())
+    decode_upright(ImageReader::new(Cursor::new(raw)))
+}
+
+/// Decodes an image the way viewers show it, with its EXIF orientation applied.
+fn decode_upright<R>(reader: ImageReader<R>) -> Result<RgbImage, image::ImageError>
+where
+    R: std::io::BufRead + std::io::Seek,
+{
+    let mut decoder = reader.with_guessed_format()?.into_decoder()?;
+    // `ImageReader::decode` makes this allocation check; `into_decoder` does not.
+    Limits::default().reserve(decoder.total_bytes())?;
+    let orientation = decoder.orientation()?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image.to_rgb8())
 }
 
 pub fn load_media(path: &Path, settings: &Settings) -> Result<DecodedMedia, String> {
@@ -204,10 +214,13 @@ mod tests {
     use std::fs;
 
     use image::codecs::gif::{GifEncoder, Repeat};
-    use image::{Delay, Frame};
+    use image::codecs::jpeg::JpegEncoder;
+    use image::{Delay, Frame, ImageEncoder};
     use image::{ImageBuffer, Rgb};
 
-    use super::{image_id_for_uri, iter_image_paths, load_image, load_media, relative_path};
+    use super::{
+        image_id_for_uri, iter_image_paths, load_image, load_media, load_media_bytes, relative_path,
+    };
     use crate::config::parse_extensions;
     use crate::workers::media::media::MediaKind;
 
@@ -271,6 +284,35 @@ mod tests {
         image.save(&path).unwrap();
         let loaded = load_image(&path).unwrap();
         assert_eq!(loaded.dimensions(), (10, 12));
+    }
+
+    #[test]
+    fn exif_orientation_is_applied_from_file_and_bytes() {
+        // Little-endian TIFF header with one IFD entry: Orientation (0x0112) = 6, rotate 90 CW.
+        let exif = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let stored = ImageBuffer::from_fn(64, 32, |x, _| {
+            if x < 32 {
+                Rgb([255_u8, 0, 0])
+            } else {
+                Rgb([0, 0, 255])
+            }
+        });
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 95);
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder.encode_image(&stored).unwrap();
+        let path = tempfile_dir().join("phone.jpg");
+        fs::write(&path, &jpeg).unwrap();
+
+        let settings = crate::config::Settings::default();
+        for media in [
+            load_media(&path, &settings).unwrap(),
+            load_media_bytes(&jpeg, &settings).unwrap(),
+        ] {
+            assert_eq!((media.width, media.height), (32, 64));
+            assert!(media.poster.get_pixel(16, 8)[0] > 200, "red half on top");
+            assert!(media.poster.get_pixel(16, 56)[2] > 200, "blue half below");
+        }
     }
 
     #[test]
