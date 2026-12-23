@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod embedder;
+mod exposed_source;
 pub mod faces;
 pub mod hashing;
 pub mod image_io;

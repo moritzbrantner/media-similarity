@@ -75,7 +75,17 @@ async fn delete_matching_media(
         }
     };
 
-    let artifact_paths = artifact_paths_for_points(settings, &points, &mut response.errors);
+    let mut artifact_paths = artifact_paths_for_points(settings, &points, &mut response.errors);
+    if id.is_some() {
+        // Scenes, pages and audio segments of one source share its exposed file.
+        match artifacts_of_siblings(settings, store, &points).await {
+            Ok(shared) => artifact_paths.retain(|path| !shared.contains(path)),
+            Err(error) => {
+                response.errors.push(error);
+                return response;
+            }
+        }
+    }
     let mut point_ids = media_ids;
     point_ids.extend(face_points.iter().map(|point| point.id.clone()));
     point_ids.sort();
@@ -99,6 +109,32 @@ async fn delete_matching_media(
     }
 
     response
+}
+
+/// Artifacts that other indexed items of the same source items still link to.
+async fn artifacts_of_siblings(
+    settings: &Settings,
+    store: &dyn MediaVectorStore,
+    points: &[StoredPoint],
+) -> Result<BTreeSet<PathBuf>, String> {
+    let source_items = points
+        .iter()
+        .filter_map(|point| point.payload.as_ref()?.get("source_item_uri")?.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut shared = BTreeSet::new();
+    for source_item in source_items {
+        let mut siblings = store
+            .scroll_media_points_by_filter(None, None, Some(source_item))
+            .await?;
+        siblings.retain(|sibling| points.iter().all(|point| point.id != sibling.id));
+        // An unreadable sibling has no usable links to protect.
+        shared.extend(artifact_paths_for_points(
+            settings,
+            &siblings,
+            &mut Vec::new(),
+        ));
+    }
+    Ok(shared)
 }
 
 fn artifact_paths_for_points(
