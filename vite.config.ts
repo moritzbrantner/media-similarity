@@ -9,6 +9,10 @@ function basePath(command: "build" | "serve", mode: string) {
   return mode === "github-pages" ? "/media-similarity/" : "/static/";
 }
 
+// scripts/dev.sh starts the backend with the same BIND_ADDR.
+const backendPort = (process.env.BIND_ADDR ?? "127.0.0.1:8000").split(":").pop();
+const backendUrl = `http://127.0.0.1:${backendPort}`;
+
 export default defineConfig(({ command, mode }) => ({
   base: basePath(command, mode),
   define: {
@@ -29,9 +33,9 @@ export default defineConfig(({ command, mode }) => ({
   },
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:8000",
-      "/thumbnails": "http://127.0.0.1:8000",
-      "/uploads": "http://127.0.0.1:8000",
+      "/api": backendUrl,
+      "/thumbnails": backendUrl,
+      "/uploads": backendUrl,
     },
   },
 }));
