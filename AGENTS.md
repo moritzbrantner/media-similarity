@@ -52,7 +52,7 @@ Machine-readable in `.repository.toml` (`[architecture]`); keep both lists ident
 - Rust format check: `bun run format:check:rust`
 - Write frontend formatting changes: `bun run format`
 - Write Rust formatting changes: `bun run format:rust`
-- Frontend production build into checked-in static assets: `bun run build`
+- Frontend production build into the ignored `frontend/dist/`: `bun run build`
 - Rust binary build: `bun run build:rust`
 - Full local verification: `bun run verify`
 - Repo hygiene report: `bun run check:hygiene`
@@ -75,12 +75,6 @@ CI intentionally keeps frontend and Rust jobs separate. Do not change existing `
 - `.cargo/config.toml`: generated source-mode state; never commit it.
 - `frontend/dist/`, `node_modules/`, `backend/target/`, `data/`, `backend/data/`, `sample-images/`, `uploads/`, `thumbnails/`, `playwright-report/`, `test-results/`, and `benchmarks/results/`: local/generated directories that should stay ignored.
 - `.env` and `.env.local`: local configuration. Keep `.env.example` checked in.
-
-## Search And Orientation
-
-- Prefer `rg --files` to list project files and `rg '<pattern>'` for text search.
-- Use `git status --short` before edits and before final reporting.
-- Use `bun run check:hygiene` when checkpoint noise or local generated files look suspicious.
 
 ## Expensive Or Stateful Commands
 
