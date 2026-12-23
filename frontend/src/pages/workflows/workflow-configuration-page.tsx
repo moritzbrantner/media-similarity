@@ -6,8 +6,7 @@ import {
 import { Button } from "@moritzbrantner/ui";
 import { AlertCircle, CheckCircle2, Database, Loader2, RotateCcw, Save } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Message } from "../../components/status-message";
-import { formatIndexSummary } from "../../indexing/summary";
+import { IndexResultMessage, Message } from "../../components/status-message";
 import type {
   IndexResponse,
   MediaWorkflowNodeData,
@@ -328,37 +327,12 @@ export function WorkflowConfigurationPage({
         <section className="rounded-lg border border-neutral-300 bg-white p-4 shadow-sm">
           <h3 className="text-sm font-semibold text-neutral-950">Status</h3>
           <div className="mt-3 grid gap-2">
-            {!config.writable ? (
-              <Message
-                icon={<AlertCircle className="size-4" />}
-                text="Workflow file is not writable."
-                tone="warn"
-              />
-            ) : savePending ? (
-              <Message
-                icon={<Loader2 className="size-4 animate-spin" />}
-                text="Saving workflows."
-                tone="info"
-              />
-            ) : saveError ? (
-              <Message
-                icon={<AlertCircle className="size-4" />}
-                text={saveError.message}
-                tone="error"
-              />
-            ) : saveSuccess ? (
-              <Message
-                icon={<CheckCircle2 className="size-4" />}
-                text="Saved workflows."
-                tone="ok"
-              />
-            ) : (
-              <Message
-                icon={<CheckCircle2 className="size-4" />}
-                text="Workflow editor ready."
-                tone="info"
-              />
-            )}
+            <WorkflowSaveStatus
+              error={saveError}
+              pending={savePending}
+              success={saveSuccess}
+              writable={config.writable}
+            />
             {validateError ? (
               <Message
                 icon={<AlertCircle className="size-4" />}
@@ -366,19 +340,7 @@ export function WorkflowConfigurationPage({
                 tone="error"
               />
             ) : null}
-            {indexError ? (
-              <Message
-                icon={<AlertCircle className="size-4" />}
-                text={indexError.message}
-                tone="error"
-              />
-            ) : lastIndex ? (
-              <Message
-                icon={<CheckCircle2 className="size-4" />}
-                text={formatIndexSummary(lastIndex)}
-                tone={lastIndex.failed > 0 ? "warn" : "ok"}
-              />
-            ) : null}
+            <IndexResultMessage indexError={indexError} lastIndex={lastIndex} />
           </div>
         </section>
 
@@ -405,5 +367,49 @@ export function WorkflowConfigurationPage({
         </section>
       </aside>
     </section>
+  );
+}
+
+function WorkflowSaveStatus({
+  error,
+  pending,
+  success,
+  writable,
+}: {
+  error: Error | null;
+  pending: boolean;
+  success: boolean;
+  writable: boolean;
+}) {
+  if (!writable) {
+    return (
+      <Message
+        icon={<AlertCircle className="size-4" />}
+        text="Workflow file is not writable."
+        tone="warn"
+      />
+    );
+  }
+
+  if (pending) {
+    return (
+      <Message
+        icon={<Loader2 className="size-4 animate-spin" />}
+        text="Saving workflows."
+        tone="info"
+      />
+    );
+  }
+
+  if (error) {
+    return <Message icon={<AlertCircle className="size-4" />} text={error.message} tone="error" />;
+  }
+
+  if (success) {
+    return <Message icon={<CheckCircle2 className="size-4" />} text="Saved workflows." tone="ok" />;
+  }
+
+  return (
+    <Message icon={<CheckCircle2 className="size-4" />} text="Workflow editor ready." tone="info" />
   );
 }

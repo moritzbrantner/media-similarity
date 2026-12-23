@@ -11,8 +11,7 @@ import {
   Save,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Message } from "../../components/status-message";
-import { formatIndexSummary } from "../../indexing/summary";
+import { IndexResultMessage, Message } from "../../components/status-message";
 import type {
   IndexResponse,
   ModelsResponse,
@@ -33,6 +32,60 @@ function createHistoryId() {
   }
 
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function SourceSaveStatus({
+  error,
+  pending,
+  success,
+  writable,
+}: {
+  error: Error | null;
+  pending: boolean;
+  success: boolean;
+  writable: boolean;
+}) {
+  if (pending) {
+    return (
+      <Message
+        icon={<Loader2 className="size-4 animate-spin" />}
+        text="Saving source configuration."
+        tone="info"
+      />
+    );
+  }
+
+  if (error) {
+    return <Message icon={<AlertCircle className="size-4" />} text={error.message} tone="error" />;
+  }
+
+  if (success) {
+    return (
+      <Message
+        icon={<CheckCircle2 className="size-4" />}
+        text="Saved source configuration."
+        tone="ok"
+      />
+    );
+  }
+
+  if (!writable) {
+    return (
+      <Message
+        icon={<AlertCircle className="size-4" />}
+        text="Source configuration file is not writable."
+        tone="error"
+      />
+    );
+  }
+
+  return (
+    <Message
+      icon={<Info className="size-4" />}
+      text="Index sources after changing the source list."
+      tone="info"
+    />
+  );
 }
 
 export function SourceConfigurationPage({
@@ -221,37 +274,12 @@ export function SourceConfigurationPage({
 
           <div className="mt-4 flex flex-col gap-3 border-t border-neutral-200 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="min-h-11">
-              {savePending ? (
-                <Message
-                  icon={<Loader2 className="size-4 animate-spin" />}
-                  text="Saving source configuration."
-                  tone="info"
-                />
-              ) : saveError ? (
-                <Message
-                  icon={<AlertCircle className="size-4" />}
-                  text={saveError.message}
-                  tone="error"
-                />
-              ) : saveSuccess ? (
-                <Message
-                  icon={<CheckCircle2 className="size-4" />}
-                  text="Saved source configuration."
-                  tone="ok"
-                />
-              ) : !mediaSourcesWritable ? (
-                <Message
-                  icon={<AlertCircle className="size-4" />}
-                  text="Source configuration file is not writable."
-                  tone="error"
-                />
-              ) : (
-                <Message
-                  icon={<Info className="size-4" />}
-                  text="Index sources after changing the source list."
-                  tone="info"
-                />
-              )}
+              <SourceSaveStatus
+                error={saveError}
+                pending={savePending}
+                success={saveSuccess}
+                writable={mediaSourcesWritable}
+              />
             </div>
             <div className="flex gap-2">
               <Button
@@ -299,19 +327,7 @@ export function SourceConfigurationPage({
           </div>
           {indexError || lastIndex ? (
             <div className="mt-3">
-              {indexError ? (
-                <Message
-                  icon={<AlertCircle className="size-4" />}
-                  text={indexError.message}
-                  tone="error"
-                />
-              ) : lastIndex ? (
-                <Message
-                  icon={<CheckCircle2 className="size-4" />}
-                  text={formatIndexSummary(lastIndex)}
-                  tone={lastIndex.failed > 0 ? "warn" : "ok"}
-                />
-              ) : null}
+              <IndexResultMessage indexError={indexError} lastIndex={lastIndex} />
             </div>
           ) : null}
           {previewError ? (

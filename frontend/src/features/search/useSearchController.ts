@@ -247,11 +247,13 @@ export function useSearchController() {
     faceRefreshPending.current = false;
     setFaceEdits(null);
     faceSearchMutation.reset();
-    const queryImageUrl = file
-      ? file.type.startsWith("video/") || isAudioFile(file) || isPdfFile(file)
-        ? previewUrl
-        : await createQueryPreview(file)
-      : null;
+    let queryImageUrl: string | null = null;
+    if (file) {
+      queryImageUrl =
+        file.type.startsWith("video/") || isAudioFile(file) || isPdfFile(file)
+          ? previewUrl
+          : await createQueryPreview(file);
+    }
 
     searchMutation.mutate({
       filters: metadataFilters,

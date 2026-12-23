@@ -28,13 +28,7 @@ export function AppHeader({
     <header className="flex flex-col gap-4 border-b border-neutral-300 pb-5 lg:flex-row lg:items-start lg:justify-between">
       <div className="min-w-0">
         <div className="flex items-center gap-2 text-sm font-medium text-emerald-700">
-          {healthLoading ? (
-            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-          ) : healthError ? (
-            <AlertCircle className="size-4" aria-hidden="true" />
-          ) : (
-            <CheckCircle2 className="size-4" aria-hidden="true" />
-          )}
+          <HealthIcon error={healthError} loading={healthLoading} />
           <span>{health?.status?.toUpperCase() ?? "STATUS"}</span>
         </div>
         <h1 className="mt-2 text-3xl font-semibold leading-tight tracking-normal text-neutral-950">
@@ -87,4 +81,14 @@ export function AppHeader({
       </div>
     </header>
   );
+}
+
+function HealthIcon({ error, loading }: { error: boolean; loading: boolean }) {
+  if (loading) {
+    return <Loader2 className="size-4 animate-spin" aria-hidden="true" />;
+  }
+  if (error) {
+    return <AlertCircle className="size-4" aria-hidden="true" />;
+  }
+  return <CheckCircle2 className="size-4" aria-hidden="true" />;
 }
