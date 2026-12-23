@@ -17,15 +17,13 @@ impl JobManager {
     where
         F: FnOnce(JobContext) -> jobs_core::Result<()> + Send + 'static,
     {
+        // Held while spawning, so the job is never running without being listed as active.
+        let mut active = self.active_jobs()?;
         let handle = self.runner.spawn(spec, run)?;
         let id = handle.id().clone();
-        let snapshot = self
-            .runner
-            .tracker()
-            .snapshot(&id)?
-            .ok_or_else(|| JobError::StateUnavailable(format!("job `{id}` was not tracked")))?;
-        self.active_jobs()?.insert(id, handle);
-        Ok(snapshot)
+        active.insert(id.clone(), handle);
+        self.snapshot(&id)?
+            .ok_or_else(|| JobError::StateUnavailable(format!("job `{id}` was not tracked")))
     }
 
     pub fn snapshots(&self) -> jobs_core::Result<Vec<JobSnapshot>> {
@@ -41,41 +39,26 @@ impl JobManager {
     }
 
     pub fn has_active_kind_prefix(&self, prefix: &str) -> jobs_core::Result<bool> {
-        Ok(self.snapshots()?.iter().any(|snapshot| {
-            snapshot
-                .spec
-                .kind
-                .as_deref()
-                .map(|kind| kind.starts_with(prefix))
-                .unwrap_or(false)
-                && !snapshot.status.is_terminal()
-        }))
+        let mut active = self.active_jobs()?;
+        Ok(!self.running_kind_prefix(&mut active, prefix)?.is_empty())
     }
 
     pub fn request_cancel(&self, id: &JobId) -> jobs_core::Result<()> {
-        let active = self.active_jobs()?;
-        let handle = active
-            .get(id)
-            .ok_or_else(|| JobError::InvalidArgument(format!("unknown active job `{id}`")))?;
-        handle.request_cancel()
+        if let Some(handle) = self.active_jobs()?.get(id) {
+            return handle.request_cancel();
+        }
+        // Cancelling a finished job stays a no-op after its handle is gone.
+        match self.snapshot(id)? {
+            Some(_) => Ok(()),
+            None => Err(JobError::InvalidArgument(format!(
+                "unknown active job `{id}`"
+            ))),
+        }
     }
 
     pub fn request_cancel_kind_prefix(&self, prefix: &str) -> jobs_core::Result<Vec<JobId>> {
-        let ids = self
-            .snapshots()?
-            .into_iter()
-            .filter(|snapshot| {
-                snapshot
-                    .spec
-                    .kind
-                    .as_deref()
-                    .map(|kind| kind.starts_with(prefix))
-                    .unwrap_or(false)
-                    && !snapshot.status.is_terminal()
-            })
-            .map(|snapshot| snapshot.spec.id)
-            .collect::<Vec<_>>();
-        let active = self.active_jobs()?;
+        let mut active = self.active_jobs()?;
+        let ids = self.running_kind_prefix(&mut active, prefix)?;
         for id in &ids {
             if let Some(handle) = active.get(id) {
                 handle.request_cancel()?;
@@ -84,21 +67,44 @@ impl JobManager {
         Ok(ids)
     }
 
+    /// Lists unfinished jobs of a kind and drops the handles of finished ones, which would
+    /// otherwise keep their ended threads allocated. Reads only the active jobs, not the
+    /// logs of every job since startup.
+    fn running_kind_prefix(
+        &self,
+        active: &mut BTreeMap<JobId, JobJoinHandle>,
+        prefix: &str,
+    ) -> jobs_core::Result<Vec<JobId>> {
+        let mut running = Vec::new();
+        let mut finished = Vec::new();
+        for id in active.keys() {
+            match self.snapshot(id)? {
+                Some(snapshot) if !snapshot.status.is_terminal() => {
+                    let kind = snapshot.spec.kind.as_deref();
+                    if kind.is_some_and(|kind| kind.starts_with(prefix)) {
+                        running.push(id.clone());
+                    }
+                }
+                _ => finished.push(id.clone()),
+            }
+        }
+        for id in finished {
+            active.remove(&id);
+        }
+        Ok(running)
+    }
+
     pub fn wait_for_terminal(&self, ids: &[JobId], timeout: Duration) -> jobs_core::Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            let snapshots = self.snapshots()?;
-            let running = ids
-                .iter()
-                .filter(|id| {
-                    snapshots
-                        .iter()
-                        .find(|snapshot| snapshot.spec.id == **id)
-                        .map(|snapshot| !snapshot.status.is_terminal())
-                        .unwrap_or(false)
-                })
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
+            let mut running = Vec::new();
+            for id in ids {
+                if let Some(snapshot) = self.snapshot(id)? {
+                    if !snapshot.status.is_terminal() {
+                        running.push(id.to_string());
+                    }
+                }
+            }
             if running.is_empty() {
                 return Ok(());
             }
@@ -130,6 +136,24 @@ mod tests {
     use uuid::Uuid;
 
     use super::JobManager;
+
+    #[test]
+    fn finished_jobs_release_their_worker_handles() {
+        let jobs = JobManager::default();
+        for index in 0..5 {
+            let spec = JobSpec::new(format!("index.watch.{index}"), "Short job")
+                .and_then(|spec| spec.with_kind("index.watch"))
+                .unwrap();
+            let id = jobs.spawn(spec, |_| Ok(())).unwrap().spec.id;
+            jobs.wait_for_terminal(std::slice::from_ref(&id), Duration::from_secs(2))
+                .unwrap();
+            jobs.request_cancel(&id).unwrap();
+        }
+
+        assert!(!jobs.has_active_kind_prefix("index.").unwrap());
+        assert_eq!(jobs.active.lock().unwrap().len(), 0);
+        assert_eq!(jobs.snapshots().unwrap().len(), 5);
+    }
 
     #[test]
     fn cancels_and_waits_for_jobs_by_kind_prefix() {
