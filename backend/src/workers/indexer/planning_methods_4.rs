@@ -33,6 +33,7 @@ impl ImageIndexer {
         } else {
             None
         };
+        discard_thumbnails(&settings.thumbnail_dir, &image_id)?;
         let thumbnail_url = ensure_thumbnail(
             &media.poster,
             &settings.thumbnail_dir,

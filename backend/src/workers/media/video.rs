@@ -13,6 +13,7 @@ use video_analysis_split::{build_split_plan, SplitOptions};
 use crate::config::Settings;
 use crate::domain::models::{AudioAnalysis, OcrAnalysis, VideoEvidence};
 use crate::workers::media::audio::analyze_audio_track_cancellable;
+use crate::workers::media::exposed_source::expose_source_file;
 use crate::workers::media::image_io::image_id_for_uri;
 use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
 use crate::workers::media::video_evidence::analyze_video;
@@ -171,11 +172,7 @@ fn split_source_scenes_cancellable(
     for job in &plan.jobs {
         check_cancelled(is_cancelled)?;
         let mut command = Command::new("ffmpeg");
-        command
-            .args(job.command_args(&plan.input_video_path))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
+        command.args(job.command_args(&plan.input_video_path));
         let status = wait_for_command(&mut command, is_cancelled)?;
         if !status.success() {
             return Err(format!(
@@ -209,14 +206,7 @@ fn expose_source_video(
     let output_dir = settings.upload_dir.join("source-videos");
     fs::create_dir_all(&output_dir).map_err(|error| error.to_string())?;
     let output_path = output_dir.join(format!("{video_id}.{extension}"));
-    if !output_path.exists() {
-        match fs::hard_link(path, &output_path) {
-            Ok(()) => {}
-            Err(_) => {
-                fs::copy(path, &output_path).map_err(|error| error.to_string())?;
-            }
-        }
-    }
+    expose_source_file(path, &output_path)?;
     Ok(output_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -473,7 +463,14 @@ fn wait_for_command(
     command: &mut Command,
     is_cancelled: &mut impl FnMut() -> bool,
 ) -> Result<std::process::ExitStatus, String> {
-    let mut child = command.spawn().map_err(video_error)?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // FFmpeg reports progress here. Nobody reads it, and a full pipe would block the
+        // encoder forever on a long scene.
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(video_error)?;
     loop {
         check_cancelled(is_cancelled).inspect_err(|_| {
             let _ = child.kill();
@@ -532,14 +529,52 @@ pub fn write_video_upload(path: &Path, raw: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
     use super::{
-        audio_stream_not_found, decode_source_video_scenes_cancellable,
-        slice_audio_analysis_for_window,
+        audio_stream_not_found, decode_source_video_scenes_cancellable, expose_source_video,
+        slice_audio_analysis_for_window, wait_for_command,
     };
     use crate::config::Settings;
     use crate::domain::models::{
         AudioAnalysis, AudioSegmentGuess, AudioSpeechSegment, AudioTranscriptSegment,
     };
+
+    #[test]
+    fn command_that_fills_stderr_still_finishes() {
+        let mut command = Command::new("sh");
+        command.arg("-c").arg("head -c 16777216 /dev/zero >&2");
+        let deadline = Instant::now() + Duration::from_secs(10);
+
+        let status = wait_for_command(&mut command, &mut || Instant::now() >= deadline);
+
+        assert!(status.expect("blocked on a full stderr pipe").success());
+    }
+
+    #[test]
+    fn exposed_source_video_follows_a_replaced_source() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            upload_dir: root.path().join("uploads"),
+            ..Settings::default()
+        };
+        let source = root.path().join("clip.mp4");
+        let exposed = settings.upload_dir.join("source-videos/video-id.mp4");
+        std::fs::write(&source, b"first").unwrap();
+        expose_source_video(&source, "video-id", &settings).unwrap();
+        assert_eq!(std::fs::read(&exposed).unwrap(), b"first");
+
+        // Replaced the way editors and sync tools do it: a new file renamed over the old one.
+        let edited = root.path().join("edited.mp4");
+        std::fs::write(&edited, b"second cut").unwrap();
+        std::fs::rename(&edited, &source).unwrap();
+        expose_source_video(&source, "video-id", &settings).unwrap();
+
+        assert_eq!(std::fs::read(&exposed).unwrap(), b"second cut");
+        let files = std::fs::read_dir(exposed.parent().unwrap()).unwrap();
+        assert_eq!(files.count(), 1);
+    }
 
     #[test]
     fn source_video_decode_stops_before_opening_cancelled_work() {
