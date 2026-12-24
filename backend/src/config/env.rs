@@ -269,7 +269,11 @@ impl Settings {
                 "FRONTEND_SERVING_ENABLED",
                 defaults.frontend_serving_enabled,
             )?,
-            frontend_dist_dir: path_var("FRONTEND_DIST_DIR", defaults.frontend_dist_dir),
+            // `STATIC_DIR` is the older name of the same setting.
+            frontend_dist_dir: path_var(
+                "FRONTEND_DIST_DIR",
+                path_var("STATIC_DIR", defaults.frontend_dist_dir),
+            ),
         })
     }
 }

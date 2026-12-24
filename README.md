@@ -371,7 +371,7 @@ and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 | `BIND_ADDR` | `127.0.0.1:8000` | IP address and port for direct non-Docker backend runs. Keep the default for local-only use. |
 | `CONTAINER_BIND_ADDR` | `0.0.0.0:8000` | Address used inside the API container. The port mapping and the web proxy expect port 8000. |
 | `FRONTEND_SERVING_ENABLED` | `true` | Serve the built frontend from the backend in direct runs. Docker Compose always turns this off because the web container serves it. |
-| `FRONTEND_DIST_DIR` | `frontend/dist` | Directory of the built frontend. |
+| `FRONTEND_DIST_DIR` | `frontend/dist` | Directory of the built frontend. `STATIC_DIR` is the older name and still works. |
 | `VECTOR_SIZE` | `512` | Older setting without effect on vectors; a change reindexes everything. |
 | `CLIP_MODEL_NAME` | `sentence-transformers/clip-ViT-B-32` | Model name reported for the visual embedding. The model itself comes from the managed bundle. |
 | `VISUAL_EMBEDDING_ENABLED` | `true` | Use the CLIP model. Otherwise search works on plain colour vectors. |

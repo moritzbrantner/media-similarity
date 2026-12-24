@@ -432,7 +432,7 @@ fn every_variable_is_in_the_env_example_and_in_compose() {
             line.trim_start_matches("# ")
                 .starts_with(&format!("{name}="))
         });
-        if name == "AUDIO_TRANSCRIPTION_MODEL" {
+        if name == "AUDIO_TRANSCRIPTION_MODEL" || name == "STATIC_DIR" {
             assert!(!documented, "{name} is only kept for old .env files");
             continue;
         }
