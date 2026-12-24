@@ -3,10 +3,11 @@
 use jobs_core::{JobContext, JobProgress};
 
 use super::ledger::{IndexLedgerRunStatus, IndexLedgerRunTotals};
-use super::plan::SourceIndexPlan;
+use super::plan::{PendingSource, SourceIndexPlan};
 use super::profile::indexing_profile;
 use super::recorder::IndexRunRecorder;
-use super::ImageIndexer;
+use super::{ImageIndexer, IndexOneOutcome, MAX_REPORTED_ERRORS};
+use crate::config::Settings;
 use crate::domain::models::IndexResponse;
 use crate::workers::deletion::delete_indexed_media;
 use crate::workers::sources::build_image_sources;
@@ -20,21 +21,20 @@ impl ImageIndexer {
         let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
-                return IndexResponse {
-                    indexed: 0,
-                    already_indexed: 0,
-                    skipped: 0,
-                    failed: 1,
-                    pruned: 0,
-                    collection: self.settings.qdrant_collection.clone(),
-                    source_dir: self.settings.source_image_dir.to_string_lossy().to_string(),
-                    sources: build_image_sources(&self.settings)
-                        .iter()
-                        .map(|source| source.uri())
-                        .collect(),
-                    errors: vec![format!("Could not prepare indexing plan: {error}")],
-                };
+                let source_uris = build_image_sources(&self.settings)
+                    .iter()
+                    .map(|source| source.uri())
+                    .collect();
+                let mut tally = RunTally::default();
+                tally.fail(format!("Could not prepare indexing plan: {error}"));
+                return tally.into_response(&self.settings, source_uris);
             }
+        };
+        let mut tally = RunTally {
+            already_indexed: plan.already_indexed,
+            skipped: plan.skipped,
+            errors: plan.errors,
+            ..RunTally::default()
         };
 
         if let Some(context) = context {
@@ -70,215 +70,161 @@ impl ImageIndexer {
             &indexing_profile,
         );
 
-        let mut indexed = 0;
-        let mut pruned = 0;
-        let already_indexed = plan.already_indexed;
-        let skipped = plan.skipped;
-        let mut failed = 0;
-        let mut errors = plan.errors;
         if !plan.prune_point_ids.is_empty() {
-            let prune_count = plan.prune_point_ids.len();
             if let Some(context) = context {
                 let _ = context.info(format!(
-                    "pruning {prune_count} stale Qdrant record(s) before indexing"
+                    "pruning {} stale Qdrant record(s) before indexing",
+                    plan.prune_point_ids.len()
                 ));
             }
             match self.delete_generated_records(&plan.prune_point_ids).await {
                 Ok(deleted) => {
-                    pruned += deleted;
+                    tally.pruned += deleted;
                     if let Some(context) = context {
-                        let _ = context.metadata("pruned", pruned.to_string());
+                        let _ = context.metadata("pruned", tally.pruned.to_string());
                     }
-                    recorder.update_totals(indexed, skipped, failed, pruned);
                 }
                 Err(error) => {
-                    failed += 1;
-                    errors.push(format!("Could not prune stale Qdrant records: {error}"));
+                    tally.fail(format!("Could not prune stale Qdrant records: {error}"));
                     if let Some(context) = context {
                         let _ =
                             context.warn(format!("could not prune stale Qdrant records: {error}"));
                     }
-                    recorder.update_totals(indexed, skipped, failed, pruned);
                 }
             }
+            tally.record(&mut recorder);
         }
-        let total = plan.pending.len() as u64;
-        if let Some(context) = context {
-            if let Ok(progress) = index_progress(0, total, "indexing pending sources") {
-                let _ = context.progress(progress);
-            }
-        }
-        for (index, pending_source) in plan.pending.iter().enumerate() {
-            let source_image = &pending_source.source_image;
-            if let Some(context) = context {
-                if let Err(error) = recorder.check_cancelled() {
-                    errors.truncate(50);
-                    let _ = context.metadata("indexed", indexed.to_string());
-                    let _ = context.metadata("failed", failed.to_string());
-                    let _ = context.metadata("skipped", skipped.to_string());
-                    let _ = context.metadata("pruned", pruned.to_string());
-                    let _ = context.warn(format!(
-                        "indexing cancelled before {}",
-                        source_image.display_path
-                    ));
-                    recorder.finish(IndexLedgerRunStatus::Cancelled);
-                    return IndexResponse {
-                        indexed,
-                        already_indexed,
-                        skipped,
-                        failed,
-                        pruned,
-                        collection: self.settings.qdrant_collection.clone(),
-                        source_dir: self.settings.source_image_dir.to_string_lossy().to_string(),
-                        sources: plan.source_uris,
-                        errors: {
-                            errors.push(error.to_string());
-                            errors
-                        },
-                    };
-                }
-                let _ = context.info(format!("indexing {}", source_image.display_path));
-            }
-            recorder.source_started(source_image, &indexing_profile, index as u64, total);
 
-            match self.index_one(source_image, &mut recorder).await {
+        let total = plan.pending.len() as u64;
+        report_progress(context, 0, total, "indexing pending sources");
+        for (index, pending) in plan.pending.iter().enumerate() {
+            let source_path = &pending.source_image.display_path;
+            if let Err(error) = recorder.check_cancelled() {
+                tally.cancel(
+                    error,
+                    &format!("indexing cancelled before {source_path}"),
+                    &mut recorder,
+                    context,
+                );
+                return tally.into_response(&self.settings, plan.source_uris);
+            }
+            if let Some(context) = context {
+                let _ = context.info(format!("indexing {source_path}"));
+            }
+            recorder.source_started(
+                &pending.source_image,
+                &indexing_profile,
+                index as u64,
+                total,
+            );
+
+            match self.index_one(&pending.source_image, &mut recorder).await {
                 Ok(outcome) => {
-                    indexed += outcome.indexed;
-                    let stale_point_ids = pending_source
-                        .indexed_point_ids
-                        .iter()
-                        .filter(|id| !outcome.point_ids.contains(*id))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if !stale_point_ids.is_empty() {
-                        match self.delete_generated_records(&stale_point_ids).await {
-                            Ok(deleted) => {
-                                pruned += deleted;
-                                if let Some(context) = context {
-                                    let _ = context.info(format!(
-                                        "pruned {} stale record(s) for {}",
-                                        stale_point_ids.len(),
-                                        source_image.display_path
-                                    ));
-                                }
-                            }
-                            Err(error) => {
-                                failed += 1;
-                                errors.push(format!(
-                                    "{}: could not prune stale Qdrant records: {error}",
-                                    source_image.display_path
-                                ));
-                                if let Some(context) = context {
-                                    let _ = context.warn(format!(
-                                        "{}: could not prune stale Qdrant records: {error}",
-                                        source_image.display_path
-                                    ));
-                                }
-                                recorder.source_failed(&format!(
-                                    "could not prune stale Qdrant records: {error}"
-                                ));
-                            }
-                        }
-                    }
-                    if failed == 0
-                        || !errors
-                            .last()
-                            .map(|error| error.contains(&source_image.display_path))
-                            .unwrap_or(false)
-                    {
-                        let point_ids = outcome.point_ids.iter().cloned().collect::<Vec<_>>();
-                        recorder.source_completed(&point_ids);
-                    }
+                    self.replace_source_points(
+                        pending,
+                        &outcome,
+                        &mut tally,
+                        &mut recorder,
+                        context,
+                    )
+                    .await;
+                }
+                Err(error) if recorder.is_cancelled() || error == "job cancelled" => {
+                    recorder.source_cancelled();
+                    tally.cancel(
+                        error,
+                        &format!("indexing cancelled while processing {source_path}"),
+                        &mut recorder,
+                        context,
+                    );
+                    return tally.into_response(&self.settings, plan.source_uris);
                 }
                 Err(error) => {
-                    if context
-                        .map(|context| context.is_cancelled())
-                        .unwrap_or(false)
-                        || error == "job cancelled"
-                    {
-                        errors.truncate(50);
-                        recorder.source_cancelled();
-                        recorder.update_totals(indexed, skipped, failed, pruned);
-                        recorder.finish(IndexLedgerRunStatus::Cancelled);
-                        if let Some(context) = context {
-                            let _ = context.metadata("indexed", indexed.to_string());
-                            let _ = context.metadata("failed", failed.to_string());
-                            let _ = context.metadata("skipped", skipped.to_string());
-                            let _ = context.metadata("pruned", pruned.to_string());
-                            let _ = context.warn(format!(
-                                "indexing cancelled while processing {}",
-                                source_image.display_path
-                            ));
-                        }
-                        return IndexResponse {
-                            indexed,
-                            already_indexed,
-                            skipped,
-                            failed,
-                            pruned,
-                            collection: self.settings.qdrant_collection.clone(),
-                            source_dir: self
-                                .settings
-                                .source_image_dir
-                                .to_string_lossy()
-                                .to_string(),
-                            sources: plan.source_uris,
-                            errors: {
-                                errors.push(error);
-                                errors
-                            },
-                        };
-                    }
-                    failed += 1;
-                    errors.push(format!("{}: {error}", source_image.display_path));
                     recorder.source_failed(&error);
+                    let error = format!("{source_path}: {error}");
                     if let Some(context) = context {
-                        let _ = context.warn(format!("{}: {error}", source_image.display_path));
+                        let _ = context.warn(error.clone());
                     }
+                    tally.fail(error);
                 }
             }
-            recorder.update_totals(indexed, skipped, failed, pruned);
+            tally.record(&mut recorder);
 
-            if let Some(context) = context {
-                let completed = index as u64 + 1;
-                if let Ok(progress) = index_progress(
-                    completed,
-                    total,
-                    format!("indexed {completed}/{total} pending source files"),
-                ) {
-                    let _ = context.progress(progress);
-                }
-            }
+            let completed = index as u64 + 1;
+            report_progress(
+                context,
+                completed,
+                total,
+                format!("indexed {completed}/{total} pending source files"),
+            );
         }
 
         if let Some(context) = context {
-            let _ = context.metadata("indexed", indexed.to_string());
-            let _ = context.metadata("failed", failed.to_string());
-            let _ = context.metadata("already_indexed", already_indexed.to_string());
-            let _ = context.metadata("skipped", skipped.to_string());
-            let _ = context.metadata("pruned", pruned.to_string());
+            tally.report(context);
+            let RunTally {
+                indexed,
+                already_indexed,
+                skipped,
+                failed,
+                pruned,
+                ..
+            } = &tally;
             let _ = context.info(format!(
                 "indexing complete: {indexed} media item(s), {already_indexed} already indexed, {skipped} skipped, {pruned} pruned, {failed} failed"
             ));
         }
-        recorder.finish(if failed > 0 {
+        recorder.finish(if tally.failed > 0 {
             IndexLedgerRunStatus::Failed
         } else {
             IndexLedgerRunStatus::Completed
         });
 
-        errors.truncate(50);
-        IndexResponse {
-            indexed,
-            already_indexed,
-            skipped,
-            failed,
-            pruned,
-            collection: self.settings.qdrant_collection.clone(),
-            source_dir: self.settings.source_image_dir.to_string_lossy().to_string(),
-            sources: plan.source_uris,
-            errors,
+        tally.errors.truncate(MAX_REPORTED_ERRORS);
+        tally.into_response(&self.settings, plan.source_uris)
+    }
+
+    /// Prunes the points an indexed source had before and no longer produces, then marks it done.
+    async fn replace_source_points(
+        &self,
+        pending: &PendingSource,
+        outcome: &IndexOneOutcome,
+        tally: &mut RunTally,
+        recorder: &mut IndexRunRecorder,
+        context: Option<&JobContext>,
+    ) {
+        let source_path = &pending.source_image.display_path;
+        tally.indexed += outcome.indexed;
+        let stale_point_ids = pending
+            .indexed_point_ids
+            .iter()
+            .filter(|id| !outcome.point_ids.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !stale_point_ids.is_empty() {
+            match self.delete_generated_records(&stale_point_ids).await {
+                Ok(deleted) => {
+                    tally.pruned += deleted;
+                    if let Some(context) = context {
+                        let _ = context.info(format!(
+                            "pruned {} stale record(s) for {source_path}",
+                            stale_point_ids.len()
+                        ));
+                    }
+                }
+                Err(error) => {
+                    let error = format!("could not prune stale Qdrant records: {error}");
+                    recorder.source_failed(&error);
+                    let error = format!("{source_path}: {error}");
+                    if let Some(context) = context {
+                        let _ = context.warn(error.clone());
+                    }
+                    tally.fail(error);
+                    return;
+                }
+            }
         }
+        let point_ids = outcome.point_ids.iter().cloned().collect::<Vec<_>>();
+        recorder.source_completed(&point_ids);
     }
 
     async fn delete_generated_records(&self, point_ids: &[String]) -> Result<usize, String> {
@@ -294,6 +240,81 @@ impl ImageIndexer {
             Ok(deleted)
         } else {
             Err(errors.join("; "))
+        }
+    }
+}
+
+/// The counts and errors of one run, reported to the ledger, the job and the caller alike.
+#[derive(Default)]
+struct RunTally {
+    indexed: usize,
+    already_indexed: usize,
+    skipped: usize,
+    failed: usize,
+    pruned: usize,
+    errors: Vec<String>,
+}
+
+impl RunTally {
+    fn fail(&mut self, error: String) {
+        self.failed += 1;
+        self.errors.push(error);
+    }
+
+    fn record(&self, recorder: &mut IndexRunRecorder) {
+        recorder.update_totals(self.indexed, self.skipped, self.failed, self.pruned);
+    }
+
+    fn report(&self, context: &JobContext) {
+        let _ = context.metadata("indexed", self.indexed.to_string());
+        let _ = context.metadata("failed", self.failed.to_string());
+        let _ = context.metadata("already_indexed", self.already_indexed.to_string());
+        let _ = context.metadata("skipped", self.skipped.to_string());
+        let _ = context.metadata("pruned", self.pruned.to_string());
+    }
+
+    /// Closes the run as cancelled. The cancellation error stays visible behind a full error list.
+    fn cancel(
+        &mut self,
+        error: String,
+        message: &str,
+        recorder: &mut IndexRunRecorder,
+        context: Option<&JobContext>,
+    ) {
+        self.record(recorder);
+        recorder.finish(IndexLedgerRunStatus::Cancelled);
+        if let Some(context) = context {
+            self.report(context);
+            let _ = context.warn(message);
+        }
+        self.errors.truncate(MAX_REPORTED_ERRORS);
+        self.errors.push(error);
+    }
+
+    fn into_response(self, settings: &Settings, sources: Vec<String>) -> IndexResponse {
+        IndexResponse {
+            indexed: self.indexed,
+            already_indexed: self.already_indexed,
+            skipped: self.skipped,
+            failed: self.failed,
+            pruned: self.pruned,
+            collection: settings.qdrant_collection.clone(),
+            source_dir: settings.source_image_dir.to_string_lossy().to_string(),
+            sources,
+            errors: self.errors,
+        }
+    }
+}
+
+fn report_progress(
+    context: Option<&JobContext>,
+    completed: u64,
+    total: u64,
+    message: impl Into<String>,
+) {
+    if let Some(context) = context {
+        if let Ok(progress) = index_progress(completed, total, message) {
+            let _ = context.progress(progress);
         }
     }
 }

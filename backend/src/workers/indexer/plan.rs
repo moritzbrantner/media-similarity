@@ -11,7 +11,8 @@ use super::records::{
     committed_records_are_current, indexed_source_records, record_is_current, source_is_current,
     IndexedSourceRecord,
 };
-use super::ImageIndexer;
+use super::{ImageIndexer, MAX_REPORTED_ERRORS};
+use crate::config::Settings;
 use crate::workers::sources::{build_image_sources, SourceImage, SourceUnavailable};
 
 pub(super) struct SourceIndexPlan {
@@ -37,84 +38,27 @@ impl ImageIndexer {
             .collect::<Vec<_>>();
 
         self.store.ensure_collection().await?;
-        let indexing_profile = indexing_profile(&self.settings);
         let indexed_sources =
             indexed_source_records(self.store.scroll_media_points().await?, &self.settings);
-        let ledger = IndexingLedger::load(&self.settings.indexing_ledger_file);
-        let ledger_sources = ledger.active_run.as_ref().map(|run| &run.sources);
+        let mut plan = PlanBuilder::new(&self.settings);
 
-        let mut pending = Vec::new();
-        let mut already_indexed = 0;
-        let mut skipped = 0;
-        let mut errors = Vec::new();
         let mut scanned_source_items = BTreeSet::new();
-        let mut prune_point_ids = Vec::new();
         for source in &sources {
             match source.iter_images().await {
                 Ok(images) => {
                     for source_image in images {
                         scanned_source_items.insert(source_image.item_uri.clone());
-                        let indexed_records = indexed_sources
-                            .get(&source_image.item_uri)
-                            .cloned()
-                            .unwrap_or_default();
-                        let ledger_source = ledger_sources
-                            .and_then(|sources| sources.get(&source_image.item_uri))
-                            .filter(|ledger_source| {
-                                ledger_source.matches_source(&source_image, &indexing_profile)
-                            });
-                        let is_current = source_current_for_plan(
-                            ledger_source,
-                            &indexed_records,
-                            &source_image,
-                            &indexing_profile,
-                        );
-                        if is_current {
-                            already_indexed += 1;
-                            prune_point_ids.extend(
-                                indexed_records
-                                    .iter()
-                                    .filter(|record| {
-                                        !record_is_current(record, &source_image, &indexing_profile)
-                                    })
-                                    .map(|record| record.point_id.clone()),
-                            );
-                        } else {
-                            pending.push(PendingSource {
-                                source_image,
-                                indexed_point_ids: indexed_records
-                                    .iter()
-                                    .map(|record| record.point_id.clone())
-                                    .collect(),
-                            });
-                        }
+                        plan.classify(source_image, &indexed_sources);
                     }
                 }
                 Err(SourceUnavailable(error)) => {
-                    skipped += 1;
-                    errors.push(error);
+                    plan.skip(error);
                 }
             }
         }
 
-        prune_point_ids.extend(
-            indexed_sources
-                .iter()
-                .filter(|(source_item_uri, _)| !scanned_source_items.contains(*source_item_uri))
-                .flat_map(|(_, records)| records.iter().map(|record| record.point_id.clone())),
-        );
-        prune_point_ids.sort();
-        prune_point_ids.dedup();
-
-        errors.truncate(50);
-        Ok(SourceIndexPlan {
-            source_uris,
-            pending,
-            already_indexed,
-            skipped,
-            prune_point_ids,
-            errors,
-        })
+        plan.prune_vanished(&indexed_sources, &scanned_source_items);
+        Ok(plan.finish(source_uris))
     }
 
     pub(super) async fn plan_changed_local_sources(
@@ -137,9 +81,7 @@ impl ImageIndexer {
             .map(|source| source.uri())
             .collect::<Vec<_>>();
 
-        let indexing_profile = indexing_profile(&self.settings);
-        let ledger = IndexingLedger::load(&self.settings.indexing_ledger_file);
-        let ledger_sources = ledger.active_run.as_ref().map(|run| &run.sources);
+        let mut plan = PlanBuilder::new(&self.settings);
         let normalized_changes = changes
             .paths()
             .iter()
@@ -150,12 +92,6 @@ impl ImageIndexer {
                 )
             })
             .collect::<Vec<_>>();
-
-        let mut pending = Vec::new();
-        let mut already_indexed = 0;
-        let mut skipped = 0;
-        let mut errors = Vec::new();
-        let mut prune_point_ids = Vec::new();
 
         for source in &sources {
             let Some(root) = source.local_root() else {
@@ -178,8 +114,7 @@ impl ImageIndexer {
             let images = match source.iter_local_paths(&affected_paths) {
                 Ok(images) => images,
                 Err(SourceUnavailable(error)) => {
-                    skipped += 1;
-                    errors.push(error);
+                    plan.skip(error);
                     continue;
                 }
             };
@@ -235,61 +170,13 @@ impl ImageIndexer {
             }
 
             for source_image in images {
-                let indexed_records = indexed_sources
-                    .get(&source_image.item_uri)
-                    .cloned()
-                    .unwrap_or_default();
-                let ledger_source = ledger_sources
-                    .and_then(|sources| sources.get(&source_image.item_uri))
-                    .filter(|ledger_source| {
-                        ledger_source.matches_source(&source_image, &indexing_profile)
-                    });
-                let is_current = source_current_for_plan(
-                    ledger_source,
-                    &indexed_records,
-                    &source_image,
-                    &indexing_profile,
-                );
-                if is_current {
-                    already_indexed += 1;
-                    prune_point_ids.extend(
-                        indexed_records
-                            .iter()
-                            .filter(|record| {
-                                !record_is_current(record, &source_image, &indexing_profile)
-                            })
-                            .map(|record| record.point_id.clone()),
-                    );
-                } else {
-                    pending.push(PendingSource {
-                        source_image,
-                        indexed_point_ids: indexed_records
-                            .iter()
-                            .map(|record| record.point_id.clone())
-                            .collect(),
-                    });
-                }
+                plan.classify(source_image, &indexed_sources);
             }
 
-            prune_point_ids.extend(
-                indexed_sources
-                    .iter()
-                    .filter(|(source_item_uri, _)| !scanned_source_items.contains(*source_item_uri))
-                    .flat_map(|(_, records)| records.iter().map(|record| record.point_id.clone())),
-            );
+            plan.prune_vanished(&indexed_sources, &scanned_source_items);
         }
 
-        prune_point_ids.sort();
-        prune_point_ids.dedup();
-        errors.truncate(50);
-        Ok(SourceIndexPlan {
-            source_uris,
-            pending,
-            already_indexed,
-            skipped,
-            prune_point_ids,
-            errors,
-        })
+        Ok(plan.finish(source_uris))
     }
 }
 
@@ -300,6 +187,109 @@ fn normalize_local_change_path(path: &Path) -> PathBuf {
 fn source_item_matches_scope(source_item_uri: &str, scope: &Path) -> bool {
     let source_item_path = Path::new(source_item_uri);
     source_item_path == scope || source_item_path.starts_with(scope)
+}
+
+/// Collects the plan while sources are scanned, comparing each item with the index and the ledger.
+struct PlanBuilder {
+    indexing_profile: String,
+    ledger_sources: BTreeMap<String, IndexLedgerSource>,
+    pending: Vec<PendingSource>,
+    already_indexed: usize,
+    skipped: usize,
+    prune_point_ids: Vec<String>,
+    errors: Vec<String>,
+}
+
+impl PlanBuilder {
+    fn new(settings: &Settings) -> Self {
+        Self {
+            indexing_profile: indexing_profile(settings),
+            ledger_sources: IndexingLedger::load(&settings.indexing_ledger_file)
+                .active_run
+                .map(|run| run.sources)
+                .unwrap_or_default(),
+            pending: Vec::new(),
+            already_indexed: 0,
+            skipped: 0,
+            prune_point_ids: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    fn skip(&mut self, error: String) {
+        self.skipped += 1;
+        self.errors.push(error);
+    }
+
+    /// Counts a current item and prunes its outdated points, or queues the item for indexing.
+    fn classify(
+        &mut self,
+        source_image: SourceImage,
+        indexed_sources: &BTreeMap<String, Vec<IndexedSourceRecord>>,
+    ) {
+        let indexed_records = indexed_sources
+            .get(&source_image.item_uri)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let ledger_source =
+            self.ledger_sources
+                .get(&source_image.item_uri)
+                .filter(|ledger_source| {
+                    ledger_source.matches_source(&source_image, &self.indexing_profile)
+                });
+        if source_current_for_plan(
+            ledger_source,
+            indexed_records,
+            &source_image,
+            &self.indexing_profile,
+        ) {
+            self.already_indexed += 1;
+            self.prune_point_ids.extend(
+                indexed_records
+                    .iter()
+                    .filter(|record| {
+                        !record_is_current(record, &source_image, &self.indexing_profile)
+                    })
+                    .map(|record| record.point_id.clone()),
+            );
+        } else {
+            self.pending.push(PendingSource {
+                source_image,
+                indexed_point_ids: indexed_records
+                    .iter()
+                    .map(|record| record.point_id.clone())
+                    .collect(),
+            });
+        }
+    }
+
+    /// Prunes the points of indexed items that the scan no longer found.
+    fn prune_vanished(
+        &mut self,
+        indexed_sources: &BTreeMap<String, Vec<IndexedSourceRecord>>,
+        scanned_source_items: &BTreeSet<String>,
+    ) {
+        self.prune_point_ids.extend(
+            indexed_sources
+                .iter()
+                .filter(|(source_item_uri, _)| !scanned_source_items.contains(*source_item_uri))
+                .flat_map(|(_, records)| records.iter().map(|record| record.point_id.clone())),
+        );
+    }
+
+    fn finish(mut self, source_uris: Vec<String>) -> SourceIndexPlan {
+        self.prune_point_ids.sort();
+        self.prune_point_ids.dedup();
+        self.errors.truncate(MAX_REPORTED_ERRORS);
+        SourceIndexPlan {
+            source_uris,
+            pending: self.pending,
+            already_indexed: self.already_indexed,
+            skipped: self.skipped,
+            prune_point_ids: self.prune_point_ids,
+            errors: self.errors,
+        }
+    }
 }
 
 fn source_current_for_plan(

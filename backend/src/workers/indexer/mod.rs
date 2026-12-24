@@ -6,9 +6,9 @@ use std::sync::Arc;
 use jobs_core::JobContext;
 
 use crate::config::Settings;
-use crate::domain::models::IndexResponse;
+use crate::domain::models::{ImagePayload, IndexResponse};
 use crate::storage::MediaVectorStore;
-use crate::workers::media::media::MediaFrame;
+use crate::workers::media::media::DecodedMedia;
 use crate::workers::media::visual_embedding::VisualEmbeddingBackend;
 use crate::workers::sources::SourceImage;
 use crate::workers::workflows::{
@@ -33,8 +33,11 @@ mod video;
 
 pub(crate) use changes::LocalIndexChanges;
 
-use cancel::await_blocking_with_cancel;
+use cancel::{await_blocking_with_cancel, await_with_cancel};
 use recorder::IndexRunRecorder;
+
+/// Upper bound for the error list of one run, so a broken source cannot flood the response.
+const MAX_REPORTED_ERRORS: usize = 50;
 
 #[derive(Clone)]
 pub struct ImageIndexer {
@@ -87,6 +90,35 @@ impl ImageIndexer {
         workflow.apply_to_settings(&mut settings);
         Ok((settings, workflow))
     }
+
+    async fn embed_media(
+        &self,
+        media: &DecodedMedia,
+        settings: &Settings,
+        recorder: &IndexRunRecorder,
+    ) -> Result<Vec<f32>, String> {
+        let embedder = self.embedder.clone();
+        let frames = media.sampled_frames.clone();
+        let motion_weight = settings.gif_motion_weight;
+        await_blocking_with_cancel(
+            move || embedder.embed_media(&frames, motion_weight),
+            recorder,
+        )
+        .await?
+    }
+
+    /// Stores one media point and records it as committed in the ledger.
+    async fn commit_point(
+        &self,
+        payload: &ImagePayload,
+        vector: Vec<f32>,
+        recorder: &mut IndexRunRecorder,
+    ) -> Result<(), String> {
+        recorder.check_cancelled()?;
+        await_with_cancel(self.store.upsert_media(payload, vector), recorder).await??;
+        recorder.committed_point(&payload.id);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -106,19 +138,6 @@ impl IndexOneOutcome {
         self.indexed += 1;
         self.point_ids.insert(point_id);
     }
-}
-
-async fn embed_media_with_cancel(
-    embedder: Arc<dyn VisualEmbeddingBackend>,
-    frames: Vec<MediaFrame>,
-    motion_weight: f32,
-    recorder: &IndexRunRecorder,
-) -> Result<Vec<f32>, String> {
-    await_blocking_with_cancel(
-        move || embedder.embed_media(&frames, motion_weight),
-        recorder,
-    )
-    .await?
 }
 
 fn source_file_kind(source_image: &SourceImage) -> MediaFileKind {

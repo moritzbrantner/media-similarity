@@ -1,5 +1,3 @@
-use super::cancel::await_with_cancel;
-use super::embed_media_with_cancel;
 use super::payload::PayloadBuildOptions;
 use super::recorder::IndexRunRecorder;
 use super::{source_file_kind, ImageIndexer, IndexOneOutcome};
@@ -30,11 +28,7 @@ impl ImageIndexer {
         let (settings, workflow) = self.workflow_settings(kind)?;
         recorder.current_part("metadata", 0, 7);
         recorder.check_cancelled()?;
-        let photo_metadata = if workflow.processor_enabled("photo.extract_metadata")
-            && !source_image.is_video()
-            && !source_image.is_audio()
-            && !source_image.is_pdf()
-        {
+        let photo_metadata = if workflow.processor_enabled("photo.extract_metadata") {
             source_image
                     .with_local_media_path(&settings, |path| match extract_photo_metadata(path) {
                         Ok(metadata) => Ok(metadata),
@@ -81,17 +75,10 @@ impl ImageIndexer {
                 .with_animated_thumbnail(workflow.processor_enabled("thumbnail.ensure_animated")),
         )?;
         recorder.current_part("embedding", 5, 7);
-        let vector = embed_media_with_cancel(
-            self.embedder.clone(),
-            media.sampled_frames.clone(),
-            settings.gif_motion_weight,
-            recorder,
-        )
-        .await?;
+        let vector = self.embed_media(&media, &settings, recorder).await?;
         recorder.check_cancelled()?;
         recorder.current_part("qdrant", 6, 7);
-        await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
-        recorder.committed_point(&payload.id);
+        self.commit_point(&payload, vector, recorder).await?;
         Ok(IndexOneOutcome::single(payload.id))
     }
 }

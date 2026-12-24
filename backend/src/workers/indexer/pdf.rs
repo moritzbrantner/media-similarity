@@ -1,7 +1,6 @@
-use super::cancel::await_with_cancel;
 use super::payload::{PayloadBuildOptions, PdfPayloadContext};
 use super::recorder::IndexRunRecorder;
-use super::{embed_media_with_cancel, ImageIndexer, IndexOneOutcome};
+use super::{ImageIndexer, IndexOneOutcome};
 use crate::domain::models::OcrAnalysis;
 use crate::workers::media::faces::FaceAnalysis;
 use crate::workers::media::image_io::image_id_for_uri;
@@ -70,18 +69,9 @@ impl ImageIndexer {
                         frames: page_ocr.frames,
                     }),
             )?;
-            let vector = embed_media_with_cancel(
-                self.embedder.clone(),
-                page.media.sampled_frames.clone(),
-                settings.gif_motion_weight,
-                recorder,
-            )
-            .await?;
-            recorder.check_cancelled()?;
-            let point_id = payload.id.clone();
-            await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
-            recorder.committed_point(&point_id);
-            outcome.insert(point_id);
+            let vector = self.embed_media(&page.media, &settings, recorder).await?;
+            self.commit_point(&payload, vector, recorder).await?;
+            outcome.insert(payload.id);
         }
 
         if !workflow.processor_enabled("pdf.build_document_summary") {
@@ -115,18 +105,11 @@ impl ImageIndexer {
                     frames: Vec::new(),
                 }),
         )?;
-        let vector = embed_media_with_cancel(
-            self.embedder.clone(),
-            pdf.document_media.sampled_frames.clone(),
-            settings.gif_motion_weight,
-            recorder,
-        )
-        .await?;
-        recorder.check_cancelled()?;
-        let point_id = payload.id.clone();
-        await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
-        recorder.committed_point(&point_id);
-        outcome.insert(point_id);
+        let vector = self
+            .embed_media(&pdf.document_media, &settings, recorder)
+            .await?;
+        self.commit_point(&payload, vector, recorder).await?;
+        outcome.insert(payload.id);
 
         Ok(outcome)
     }
