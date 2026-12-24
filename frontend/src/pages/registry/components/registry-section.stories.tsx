@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Users } from "lucide-react";
 import { useState } from "react";
 import { inverseIndexResponse } from "../../../testing/media-fixtures";
-import type { RegistryIdentity } from "../inverse-index-page";
+import type { RegistryIdentity } from "../registry-entry";
 import { RegistrySection } from "./registry-section";
 
 function PeopleSection({ empty = false }: { empty?: boolean }) {
