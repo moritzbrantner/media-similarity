@@ -77,7 +77,7 @@ fn run() -> Result<(), String> {
             if !options.skip_download_check {
                 ensure_materialized(&manifest, &output_dir)?;
             }
-            let report = evaluate_corpus(&repo_root, &manifest, &output_dir, &options)?;
+            let report = evaluate_corpus(&manifest, &output_dir, &options)?;
             let failed = report.regression_metrics.failed_search_cases;
             write_report(&repo_root, &report)?;
             if failed > 0 {

@@ -6,10 +6,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::smart_albums::{
-    AlbumOrientationFilter, DuplicateStatusFilter, EditableSmartAlbum, SmartAlbum,
-    SmartAlbumCriteria,
-};
+use crate::domain::smart_albums::{EditableSmartAlbum, SmartAlbum, SmartAlbumCriteria};
 
 const FILE_VERSION: u32 = 1;
 const MAX_ALBUM_NAME_LENGTH: usize = 80;
@@ -272,15 +269,10 @@ fn timestamp() -> String {
     Utc::now().to_rfc3339()
 }
 
-#[allow(dead_code)]
-fn _assert_serde_enums(_: DuplicateStatusFilter, _: AlbumOrientationFilter) {}
-
 #[cfg(test)]
 mod tests {
     use super::{create_smart_album, delete_smart_album, list_smart_albums, update_smart_album};
-    use crate::domain::smart_albums::{
-        DuplicateStatusFilter, EditableSmartAlbum, SmartAlbumCriteria,
-    };
+    use crate::domain::smart_albums::{EditableSmartAlbum, SmartAlbumCriteria};
 
     #[test]
     fn missing_file_loads_empty_album_list() {

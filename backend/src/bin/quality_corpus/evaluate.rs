@@ -22,13 +22,11 @@ use uuid::Uuid;
 
 use super::manifest::{Asset, Manifest, SearchCase};
 use super::report::{
-    finalize_report_metrics, regression_metrics, QualityReport, SearchEvaluation, SearchHit,
-    TextTermEvaluation, ToolStatus,
+    regression_metrics, QualityReport, SearchEvaluation, SearchHit, TextTermEvaluation, ToolStatus,
 };
 use super::CliOptions;
 
 pub(super) fn evaluate_corpus(
-    repo_root: &Path,
     manifest: &Manifest,
     output_dir: &Path,
     options: &CliOptions,
@@ -42,11 +40,10 @@ pub(super) fn evaluate_corpus(
     fs::create_dir_all(&run_dir)
         .map_err(|error| format!("failed to create {}: {error}", run_dir.display()))?;
 
-    let result =
-        evaluate_corpus_with_run_dir(repo_root, manifest, output_dir, &run_dir, &collection);
+    let result = evaluate_corpus_with_run_dir(manifest, output_dir, &run_dir, &collection);
     match &result {
-        Ok(report) if !options.keep_artifacts => {
-            cleanup_qdrant_collection(&collection, report).map_err(|error| {
+        Ok(_) if !options.keep_artifacts => {
+            cleanup_qdrant_collection(&collection).map_err(|error| {
                 format!("quality evaluation passed but cleanup failed: {error}")
             })?;
             fs::remove_dir_all(&run_dir).map_err(|error| {
@@ -62,7 +59,6 @@ pub(super) fn evaluate_corpus(
 }
 
 fn evaluate_corpus_with_run_dir(
-    _repo_root: &Path,
     manifest: &Manifest,
     output_dir: &Path,
     run_dir: &Path,
@@ -180,52 +176,34 @@ fn evaluate_corpus_with_run_dir(
             .await;
             evaluations.push(evaluation);
         }
-        let report = QualityReport {
+        Ok(QualityReport {
             corpus: manifest.name.clone(),
             description: manifest.description.clone(),
             collection: settings.qdrant_collection.clone(),
             index_response: Some(index_response),
+            regression_metrics: regression_metrics(&model_statuses, &evaluations),
             searches: evaluations,
-            regression_metrics: regression_metrics(manifest, &model_statuses, &tool_statuses, &[]),
             model_statuses,
             tool_statuses,
-        };
-        Ok(finalize_report_metrics(report))
+        })
     })
 }
 
-fn cleanup_qdrant_collection(collection: &str, report: &QualityReport) -> Result<(), String> {
+fn cleanup_qdrant_collection(collection: &str) -> Result<(), String> {
     let settings = Settings::from_env()?;
-    let client = reqwest::blocking::Client::new();
-    let mut last_error = None;
-    for base_url in settings
-        .qdrant_url
-        .split(',')
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        let url = format!(
-            "{}/collections/{collection}",
-            base_url.trim_end_matches('/')
-        );
-        match client.delete(&url).send() {
-            Ok(response) if response.status().is_success() || response.status().as_u16() == 404 => {
-                return Ok(());
-            }
-            Ok(response) => {
-                last_error = Some(format!("{url}: HTTP {}", response.status()));
-            }
-            Err(error) => {
-                last_error = Some(format!("{url}: {error}"));
-            }
-        }
+    let url = format!(
+        "{}/collections/{collection}",
+        settings.qdrant_url.trim_end_matches('/')
+    );
+    let response = reqwest::blocking::Client::new()
+        .delete(&url)
+        .send()
+        .map_err(|error| format!("{url}: {error}"))?;
+    if response.status().is_success() || response.status().as_u16() == 404 {
+        Ok(())
+    } else {
+        Err(format!("{url}: HTTP {}", response.status()))
     }
-    Err(last_error.unwrap_or_else(|| {
-        format!(
-            "no Qdrant URL configured while cleaning collection {} from report {}",
-            collection, report.collection
-        )
-    }))
 }
 
 fn source_asset_lookup(

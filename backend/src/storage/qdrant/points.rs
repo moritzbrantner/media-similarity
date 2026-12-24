@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::filters::Filter;
 use crate::domain::models::ImagePayload;
+use crate::storage::StoredPoint;
 
 #[derive(Serialize)]
 pub(super) struct UpsertRequest {
@@ -90,6 +91,18 @@ pub(super) struct ScrollRequest {
     pub(super) filter: Option<Filter>,
 }
 
+impl ScrollRequest {
+    pub(super) fn first_page(filter: Option<Filter>, limit: u32) -> Self {
+        Self {
+            limit,
+            with_payload: true,
+            with_vector: false,
+            offset: None,
+            filter,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct ScrollResponse {
     pub(super) result: ScrollResult,
@@ -105,6 +118,15 @@ pub(super) struct ScrollResult {
 pub(super) struct ScrollPoint {
     pub(super) id: String,
     pub(super) payload: Option<Value>,
+}
+
+impl From<ScrollPoint> for StoredPoint {
+    fn from(point: ScrollPoint) -> Self {
+        Self {
+            id: point.id,
+            payload: point.payload,
+        }
+    }
 }
 
 pub(super) fn set_payload_kind(payload: &mut Value, kind: &'static str) {

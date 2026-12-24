@@ -7,8 +7,6 @@ use image_similarity_service::domain::models::IndexResponse;
 use image_similarity_service::workers::media::models::ModelRuntimeStatus;
 use serde::Serialize;
 
-use super::manifest::Manifest;
-
 #[derive(Serialize)]
 pub(super) struct QualityReport {
     pub(super) corpus: String,
@@ -147,27 +145,8 @@ pub(super) fn write_report(repo_root: &Path, report: &QualityReport) -> Result<(
     Ok(())
 }
 
-pub(super) fn finalize_report_metrics(mut report: QualityReport) -> QualityReport {
-    report.regression_metrics = regression_metrics(
-        &Manifest {
-            version: 1,
-            name: report.corpus.clone(),
-            description: report.description.clone(),
-            default_output_dir: String::new(),
-            assets: Vec::new(),
-            searches: Vec::new(),
-        },
-        &report.model_statuses,
-        &report.tool_statuses,
-        &report.searches,
-    );
-    report
-}
-
 pub(super) fn regression_metrics(
-    manifest: &Manifest,
     statuses: &[ModelRuntimeStatus],
-    _tool_statuses: &[ToolStatus],
     evaluations: &[SearchEvaluation],
 ) -> QualityRegressionMetrics {
     let inactive_model_roles = statuses
@@ -175,11 +154,6 @@ pub(super) fn regression_metrics(
         .filter(|status| !status.active)
         .map(|status| status.role.clone())
         .collect::<Vec<_>>();
-    let search_cases = if evaluations.is_empty() {
-        manifest.searches.len()
-    } else {
-        evaluations.len()
-    };
     let passed_search_cases = evaluations
         .iter()
         .filter(|evaluation| evaluation.passed)
@@ -199,7 +173,7 @@ pub(super) fn regression_metrics(
         .filter(|term| !term.matched_expected_asset)
         .count();
     QualityRegressionMetrics {
-        search_cases,
+        search_cases: evaluations.len(),
         passed_search_cases,
         failed_search_cases: evaluations.len().saturating_sub(passed_search_cases),
         expected_top_k_assertions: evaluations

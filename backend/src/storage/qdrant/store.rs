@@ -7,7 +7,7 @@ use super::filters::{
 use super::http::{qdrant_base_urls, qdrant_http_client, QdrantHttpOptions};
 use super::points::{
     add_media_filter_payload_fields, face_storage_point_id, set_payload_kind, DeletePointsRequest,
-    NamedPointVectors, NamedSearchVector, PointStruct, ScrollRequest, ScrollResponse,
+    NamedPointVectors, NamedSearchVector, PointStruct, ScrollRequest, ScrollResponse, ScrollResult,
     SearchRequest, SearchResponse, SetPayloadRequest, UpsertRequest,
 };
 use crate::domain::models::{FacePointPayload, ImagePayload};
@@ -16,6 +16,8 @@ use crate::storage::{MediaSearchFilter, MediaVectorStore, ScoredPoint, StoredPoi
 pub(super) const VISUAL_VECTOR_NAME: &str = "visual";
 
 pub(super) const FACE_VECTOR_NAME: &str = "face";
+
+const SCROLL_PAGE_SIZE: u32 = 256;
 
 #[derive(Clone)]
 pub struct QdrantImageStore {
@@ -102,77 +104,34 @@ impl QdrantImageStore {
             .await
     }
 
-    async fn scroll_points_page(
+    async fn scroll_points_with_filter(
         &self,
         filter: Option<Filter>,
-        limit: u32,
     ) -> Result<Vec<StoredPoint>, String> {
-        let request = ScrollRequest {
-            limit,
-            with_payload: true,
-            with_vector: false,
-            offset: None,
-            filter,
-        };
+        let mut request = ScrollRequest::first_page(filter, SCROLL_PAGE_SIZE);
+        let mut points = Vec::new();
+        loop {
+            let page = self.scroll_page(&request).await?;
+            points.extend(page.points.into_iter().map(StoredPoint::from));
+            if page.next_page_offset.is_none() {
+                return Ok(points);
+            }
+            request.offset = page.next_page_offset;
+        }
+    }
+
+    async fn scroll_page(&self, request: &ScrollRequest) -> Result<ScrollResult, String> {
         let path = format!("/collections/{}/points/scroll", self.collection);
         let response = self
             .send_qdrant("scroll_points", &path, |base_url| {
-                self.client.post(format!("{base_url}{path}")).json(&request)
+                self.client.post(format!("{base_url}{path}")).json(request)
             })
             .await
             .map_err(|error| error.to_string())?;
         let response = self
             .parse_json::<ScrollResponse>("scroll_points", response)
             .await?;
-        Ok(response
-            .result
-            .points
-            .into_iter()
-            .map(|point| StoredPoint {
-                id: point.id,
-                payload: point.payload,
-            })
-            .collect())
-    }
-
-    async fn scroll_points_with_filter(
-        &self,
-        filter: Option<Filter>,
-    ) -> Result<Vec<StoredPoint>, String> {
-        let mut offset = None;
-        let mut points = Vec::new();
-
-        loop {
-            let request = ScrollRequest {
-                limit: 256,
-                with_payload: true,
-                with_vector: false,
-                offset: offset.clone(),
-                filter: filter.clone(),
-            };
-            let path = format!("/collections/{}/points/scroll", self.collection);
-            let response = self
-                .send_qdrant("scroll_points", &path, |base_url| {
-                    self.client.post(format!("{base_url}{path}")).json(&request)
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-            let response = self
-                .parse_json::<ScrollResponse>("scroll_points", response)
-                .await?;
-
-            points.extend(response.result.points.into_iter().map(|point| StoredPoint {
-                id: point.id,
-                payload: point.payload,
-            }));
-
-            match response.result.next_page_offset {
-                Some(next_offset) => offset = Some(next_offset),
-                None => break,
-            }
-        }
-
-        Ok(points)
+        Ok(response.result)
     }
 }
 
@@ -351,7 +310,11 @@ impl MediaVectorStore for QdrantImageStore {
             ],
         };
         match limit {
-            Some(limit) => self.scroll_points_page(Some(filter), limit).await,
+            Some(limit) => {
+                let request = ScrollRequest::first_page(Some(filter), limit);
+                let page = self.scroll_page(&request).await?;
+                Ok(page.points.into_iter().map(StoredPoint::from).collect())
+            }
             None => self.scroll_points_with_filter(Some(filter)).await,
         }
     }
