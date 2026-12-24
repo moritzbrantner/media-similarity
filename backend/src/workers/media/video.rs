@@ -40,11 +40,10 @@ pub struct SourceVideoScene {
     pub media: DecodedMedia,
 }
 
+pub const VIDEO_EXTENSIONS: [&str; 6] = [".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"];
+
 pub fn is_video_extension(extension: &str) -> bool {
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        ".mp4" | ".mov" | ".m4v" | ".webm" | ".mkv" | ".avi"
-    )
+    VIDEO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
 }
 
 pub fn is_video_content_type(content_type: &str) -> bool {

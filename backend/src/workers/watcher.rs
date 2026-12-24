@@ -12,9 +12,10 @@ use uuid::Uuid;
 
 use crate::api::{run_watch_index_job, AppState};
 use crate::config::Settings;
+use crate::workers::indexer::backfill::backfill_legacy_source_identity;
 use crate::workers::indexer::LocalIndexChanges;
-use crate::workers::indexing::backfill::backfill_legacy_source_identity;
-use crate::workers::sources::{build_image_sources, video_extensions};
+use crate::workers::media::video::VIDEO_EXTENSIONS;
+use crate::workers::sources::build_image_sources;
 
 const WATCH_RESCAN_INTERVAL: Duration = Duration::from_secs(5);
 const DEBOUNCE_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -340,7 +341,7 @@ fn path_has_indexable_extension(path: &Path, extensions: &BTreeSet<String>) -> b
 
 fn indexable_extensions(settings: &Settings) -> BTreeSet<String> {
     let mut extensions = settings.image_extensions.clone();
-    extensions.extend(video_extensions());
+    extensions.extend(VIDEO_EXTENSIONS.map(String::from));
     extensions.extend(settings.audio_extensions.clone());
     extensions.extend(settings.pdf_extensions.clone());
     extensions

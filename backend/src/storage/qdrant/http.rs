@@ -1,113 +1,26 @@
-#[async_trait::async_trait]
-impl MediaVectorStore for QdrantImageStore {
-    async fn ensure_collection(&self) -> Result<(), String> {
-        QdrantImageStore::ensure_collection(self).await
-    }
+//! HTTP transport to Qdrant: base URLs, retries of transient failures and error context.
 
-    async fn upsert_media(&self, payload: &ImagePayload, vector: Vec<f32>) -> Result<(), String> {
-        QdrantImageStore::upsert_media(self, payload, vector).await
-    }
+use std::fmt;
+use std::time::Duration;
 
-    async fn upsert_face(
-        &self,
-        payload: &FacePointPayload,
-        vector: Vec<f32>,
-    ) -> Result<(), String> {
-        QdrantImageStore::upsert_face(self, payload, vector).await
-    }
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
+use serde::de::DeserializeOwned;
+use thiserror::Error;
+use url::Url;
 
-    async fn set_media_payload(&self, payload: &ImagePayload) -> Result<(), String> {
-        QdrantImageStore::set_media_payload(self, payload).await
-    }
+use super::store::QdrantImageStore;
 
-    async fn set_face_payload(&self, payload: &FacePointPayload) -> Result<(), String> {
-        QdrantImageStore::set_face_payload(self, payload).await
-    }
+const MAX_RETRY_BACKOFF_MS: u64 = 1_000;
 
-    async fn delete_points(&self, ids: &[String]) -> Result<(), String> {
-        QdrantImageStore::delete_points(self, ids).await
-    }
-
-    async fn delete_points_by_ids(&self, ids: &[String]) -> Result<(), String> {
-        QdrantImageStore::delete_points_by_ids(self, ids).await
-    }
-
-    async fn search_visual(
-        &self,
-        vector: Vec<f32>,
-        limit: u32,
-    ) -> Result<Vec<ScoredPoint>, String> {
-        QdrantImageStore::search_visual(self, vector, limit).await
-    }
-
-    async fn search_visual_filtered(
-        &self,
-        vector: Vec<f32>,
-        limit: u32,
-        filter: Option<MediaSearchFilter>,
-    ) -> Result<Vec<ScoredPoint>, String> {
-        QdrantImageStore::search_visual_filtered(self, vector, limit, filter).await
-    }
-
-    async fn search_faces(&self, vector: Vec<f32>, limit: u32) -> Result<Vec<ScoredPoint>, String> {
-        QdrantImageStore::search_faces(self, vector, limit).await
-    }
-
-    async fn scroll_media_points(&self) -> Result<Vec<StoredPoint>, String> {
-        QdrantImageStore::scroll_media_points(self).await
-    }
-
-    async fn scroll_media_points_filtered(
-        &self,
-        filter: Option<MediaSearchFilter>,
-    ) -> Result<Vec<StoredPoint>, String> {
-        QdrantImageStore::scroll_media_points_filtered(self, filter).await
-    }
-
-    async fn scroll_face_points(&self) -> Result<Vec<StoredPoint>, String> {
-        QdrantImageStore::scroll_face_points(self).await
-    }
-
-    async fn scroll_media_points_by_filter(
-        &self,
-        id: Option<&str>,
-        source_uri: Option<&str>,
-        source_item_uri: Option<&str>,
-    ) -> Result<Vec<StoredPoint>, String> {
-        QdrantImageStore::scroll_media_points_by_filter(self, id, source_uri, source_item_uri).await
-    }
-
-    async fn scroll_legacy_media_points(
-        &self,
-        limit: Option<u32>,
-    ) -> Result<Vec<StoredPoint>, String> {
-        QdrantImageStore::scroll_legacy_media_points(self, limit).await
-    }
-
-    async fn set_legacy_media_source_identity(
-        &self,
-        point_id: &str,
-        source_item_uri: &str,
-        source_uri: Option<&str>,
-    ) -> Result<(), String> {
-        QdrantImageStore::set_legacy_media_source_identity(
-            self,
-            point_id,
-            source_item_uri,
-            source_uri,
-        )
-        .await
-    }
-
-    async fn scroll_face_points_by_media_ids(
-        &self,
-        media_ids: &[String],
-    ) -> Result<Vec<StoredPoint>, String> {
-        QdrantImageStore::scroll_face_points_by_media_ids(self, media_ids).await
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub struct QdrantHttpOptions {
+    pub request_timeout_ms: u64,
+    pub connect_timeout_ms: u64,
+    pub retry_attempts: u32,
+    pub retry_backoff_ms: u64,
 }
 
-fn qdrant_base_urls(url: &str) -> Vec<String> {
+pub(super) fn qdrant_base_urls(url: &str) -> Vec<String> {
     let primary = url.trim().trim_end_matches('/').to_string();
     let mut urls = vec![primary.clone()];
     if let Some(fallback) = qdrant_local_fallback(&primary) {
@@ -129,7 +42,7 @@ fn qdrant_local_fallback(base_url: &str) -> Option<String> {
     clippy::expect_used,
     reason = "the client builder receives only finite durations from validated numeric options"
 )]
-fn qdrant_http_client(options: &QdrantHttpOptions) -> Client {
+pub(super) fn qdrant_http_client(options: &QdrantHttpOptions) -> Client {
     Client::builder()
         .timeout(Duration::from_millis(options.request_timeout_ms))
         .connect_timeout(Duration::from_millis(options.connect_timeout_ms))
@@ -137,17 +50,109 @@ fn qdrant_http_client(options: &QdrantHttpOptions) -> Client {
         .expect("Qdrant HTTP client options are valid")
 }
 
+impl QdrantImageStore {
+    pub(super) async fn send_qdrant(
+        &self,
+        operation: &'static str,
+        path: &str,
+        build_request: impl Fn(&str) -> RequestBuilder,
+    ) -> Result<Response, QdrantHttpError> {
+        let max_attempts = self.http_options.retry_attempts.saturating_add(1).max(1);
+        let mut last_error = None;
+
+        for attempt in 1..=max_attempts {
+            for base_url in &self.base_urls {
+                let fallback_url = format!("{base_url}{path}");
+                match build_request(base_url).send().await {
+                    Ok(response) if response.status().is_success() => return Ok(response),
+                    Ok(response) => {
+                        let status = response.status();
+                        let url = response.url().to_string();
+                        let body = response.text().await.unwrap_or_default();
+                        let error = QdrantHttpError::http(
+                            operation,
+                            &self.collection,
+                            url,
+                            attempt,
+                            status,
+                            body,
+                        );
+                        if !is_retryable_status(status) {
+                            return Err(error);
+                        }
+                        last_error = Some(error);
+                    }
+                    Err(error) => {
+                        let url = error.url().map(ToString::to_string).unwrap_or(fallback_url);
+                        let error = QdrantHttpError::request(
+                            operation,
+                            &self.collection,
+                            url,
+                            attempt,
+                            error.to_string(),
+                        );
+                        last_error = Some(error);
+                    }
+                }
+            }
+
+            if attempt < max_attempts {
+                let delay_ms = retry_delay_ms(self.http_options.retry_backoff_ms, attempt - 1);
+                if let Some(error) = &last_error {
+                    tracing::warn!(
+                        operation,
+                        collection = %self.collection,
+                        attempt,
+                        max_attempts,
+                        next_delay_ms = delay_ms,
+                        error = %error,
+                        "retrying transient Qdrant request failure"
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+        }
+
+        Err(last_error.unwrap_or_else(|| {
+            QdrantHttpError::request(
+                operation,
+                &self.collection,
+                path.to_string(),
+                max_attempts,
+                "no Qdrant URLs are configured".to_string(),
+            )
+        }))
+    }
+
+    pub(super) async fn parse_json<T: DeserializeOwned>(
+        &self,
+        operation: &'static str,
+        response: Response,
+    ) -> Result<T, String> {
+        let url = response.url().to_string();
+        response.json::<T>().await.map_err(|error| {
+            QdrantJsonError {
+                operation,
+                collection: self.collection.clone(),
+                url,
+                detail: error.to_string(),
+            }
+            .to_string()
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 #[error(
     "Qdrant {operation} failed for collection {collection} at {url} after {attempts} attempt(s): {kind}"
 )]
-struct QdrantHttpError {
-    operation: &'static str,
-    collection: String,
-    url: String,
-    attempts: u32,
-    status: Option<StatusCode>,
-    kind: QdrantHttpErrorKind,
+pub(super) struct QdrantHttpError {
+    pub(super) operation: &'static str,
+    pub(super) collection: String,
+    pub(super) url: String,
+    pub(super) attempts: u32,
+    pub(super) status: Option<StatusCode>,
+    pub(super) kind: QdrantHttpErrorKind,
 }
 
 impl QdrantHttpError {
@@ -191,7 +196,7 @@ impl QdrantHttpError {
 }
 
 #[derive(Debug)]
-enum QdrantHttpErrorKind {
+pub(super) enum QdrantHttpErrorKind {
     Request { source: String },
     Http { status: StatusCode, body: String },
 }
@@ -244,29 +249,64 @@ fn retry_delay_ms(base_delay_ms: u64, attempt_index: u32) -> u64 {
         .min(MAX_RETRY_BACKOFF_MS)
 }
 
-#[derive(Deserialize)]
-struct CollectionsResponse {
-    result: CollectionsResult,
-}
+#[cfg(test)]
+mod tests {
+    use reqwest::StatusCode;
 
-#[derive(Deserialize)]
-struct CollectionsResult {
-    collections: Vec<CollectionDescription>,
-}
+    use super::{is_retryable_status, qdrant_base_urls, retry_delay_ms};
 
-#[derive(Deserialize)]
-struct CollectionDescription {
-    name: String,
-}
+    #[test]
+    fn qdrant_service_hostname_falls_back_to_host_port() {
+        assert_eq!(
+            qdrant_base_urls("http://qdrant:6333/"),
+            vec!["http://qdrant:6333", "http://127.0.0.1:6333"]
+        );
+    }
 
-#[derive(Deserialize)]
-struct CollectionInfoResponse {
-    result: CollectionInfoResult,
-}
+    #[test]
+    fn non_compose_qdrant_urls_are_left_alone() {
+        assert_eq!(
+            qdrant_base_urls("http://localhost:6333"),
+            vec!["http://localhost:6333"]
+        );
+        assert_eq!(
+            qdrant_base_urls("http://qdrant.internal:6333"),
+            vec!["http://qdrant.internal:6333"]
+        );
+    }
 
-#[derive(Deserialize)]
-struct CollectionInfoResult {
-    config: CollectionConfig,
-    #[serde(default)]
-    payload_schema: Option<Value>,
+    #[test]
+    fn qdrant_retry_classifier_matches_transient_http_statuses() {
+        for status in [
+            StatusCode::REQUEST_TIMEOUT,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            assert!(is_retryable_status(status), "{status} should be retryable");
+        }
+
+        for status in [
+            StatusCode::BAD_REQUEST,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
+            StatusCode::CONFLICT,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ] {
+            assert!(
+                !is_retryable_status(status),
+                "{status} should not be retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_backoff_is_exponential_and_capped() {
+        assert_eq!(retry_delay_ms(100, 0), 100);
+        assert_eq!(retry_delay_ms(100, 1), 200);
+        assert_eq!(retry_delay_ms(100, 4), 1_000);
+    }
 }

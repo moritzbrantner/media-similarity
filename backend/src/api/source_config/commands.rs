@@ -9,12 +9,13 @@ use super::contracts::{
     SourceInventoryItem, SourcePreview, SourcePreviewRequest, SourcePreviewResponse,
     UpdateSourceConfigRequest,
 };
-use super::queries::{source_config_source, supported_source_types, video_source_extensions};
+use super::queries::{source_config_source, supported_source_types};
 use crate::api::ApiError;
 use crate::api::AppState;
 use crate::config::{parse_extensions, parse_media_sources_file};
 use crate::workers::media::models::{model_status_unverified, ModelRole};
-use crate::workers::sources::{build_media_sources, SourceDiagnostic, SourceDiagnosticCode};
+use crate::workers::media::video::VIDEO_EXTENSIONS;
+use crate::workers::sources::{build_image_sources, SourceDiagnostic, SourceDiagnosticCode};
 
 pub async fn get_source_config(State(state): State<Arc<AppState>>) -> Json<SourceConfigResponse> {
     Json(source_config_response(&state))
@@ -51,10 +52,10 @@ pub async fn preview_source_config(
             image_sources: vec![spec],
             ..settings.clone()
         };
-        let provider = build_media_sources(&provider_settings).into_iter().next();
+        let provider = build_image_sources(&provider_settings).into_iter().next();
         let inventory = match provider {
             Some(provider) if source.capabilities.enumerates_items => {
-                match provider.iter_items().await {
+                match provider.iter_images().await {
                     Ok(items) => Some(source_inventory(&settings, &items, limit, &mut source)),
                     Err(error) => {
                         source.diagnostics.push(SourceDiagnostic::error(
@@ -102,7 +103,7 @@ pub fn source_config_response(state: &AppState) -> SourceConfigResponse {
             image_extensions: settings.image_extensions.into_iter().collect(),
             audio_extensions: settings.audio_extensions.into_iter().collect(),
             pdf_extensions: settings.pdf_extensions.into_iter().collect(),
-            video_extensions: video_source_extensions(),
+            video_extensions: VIDEO_EXTENSIONS.map(String::from).to_vec(),
             visual_embedding_enabled: settings.visual_embedding_enabled,
             visual_embedding_model: settings.clip_model_name.clone(),
             visual_embedding_vector_size: settings.visual_embedding_vector_size,

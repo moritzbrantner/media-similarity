@@ -1,5 +1,33 @@
+//! S3 and MinIO sources: enumeration and the client built from [`SourceSettings`].
+
+use futures_util::TryStreamExt;
+use object_store::aws::AmazonS3Builder;
+use object_store::path::Path as ObjectPath;
+use object_store::ObjectStore;
+use url::Url;
+
+use super::item::{ObjectSourceKind, ObjectStoreObjectRef, SourceImage, SourceLoader};
+use super::spec::{normalized_object_prefix, object_store_uri};
+use super::SourceUnavailable;
+use crate::config::{Settings, SourceSettings};
+use crate::workers::media::video::is_video_extension;
+
+#[derive(Clone, Debug)]
+pub struct ObjectStoreSource {
+    id: String,
+    scheme: String,
+    bucket: String,
+    prefix: String,
+    pub(super) uri: String,
+    settings: SourceSettings,
+}
+
 impl ObjectStoreSource {
-    fn from_url(id: impl Into<String>, url: &Url, settings: &Settings) -> Result<Self, String> {
+    pub(super) fn from_url(
+        id: impl Into<String>,
+        url: &Url,
+        settings: &Settings,
+    ) -> Result<Self, String> {
         let scheme = url.scheme().to_string();
         let bucket = url
             .host_str()
@@ -7,11 +35,7 @@ impl ObjectStoreSource {
             .ok_or_else(|| format!("Missing bucket in {url}"))?
             .to_string();
         let prefix = normalized_object_prefix(url.path());
-        let uri = match scheme.as_str() {
-            "minio" => minio_uri(url),
-            "s3" => s3_uri(url),
-            _ => object_store_uri(&scheme, &bucket, &prefix),
-        };
+        let uri = object_store_uri(&scheme, &bucket, &prefix);
         Ok(Self {
             id: id.into(),
             scheme,
@@ -22,7 +46,7 @@ impl ObjectStoreSource {
         })
     }
 
-    async fn iter_images(&self) -> Result<Vec<SourceImage>, SourceUnavailable> {
+    pub(super) async fn iter_images(&self) -> Result<Vec<SourceImage>, SourceUnavailable> {
         let store = object_store_for(&self.scheme, &self.bucket, &self.settings)
             .map_err(|error| SourceUnavailable(format!("{}: {error}", self.uri)))?;
         let prefix = if self.prefix.is_empty() {
@@ -95,101 +119,124 @@ fn object_source_kind(extension: &str, settings: &SourceSettings) -> Option<Obje
     }
 }
 
-pub fn build_image_sources(settings: &Settings) -> Vec<ImageSource> {
-    settings
-        .source_specs()
-        .into_iter()
-        .map(|spec| source_from_spec(&spec, settings))
-        .collect()
-}
-
-pub fn build_media_sources(settings: &Settings) -> Vec<ImageSource> {
-    build_image_sources(settings)
-}
-
-fn source_from_spec(spec: &str, settings: &Settings) -> ImageSource {
-    let media_source = parse_media_source_spec(spec);
-    match Url::parse(spec) {
-        Ok(url) => match url.scheme() {
-            "" | "file" | "local" => ImageSource::Local(LocalFolderSource::new(
-                media_source.id,
-                path_from_url(&url),
-                settings.image_extensions.clone(),
-                settings.audio_extensions.clone(),
-                settings.pdf_extensions.clone(),
-            )),
-            "minio" | "s3" => match ObjectStoreSource::from_url(media_source.id, &url, settings) {
-                Ok(source) => ImageSource::ObjectStore(source),
-                Err(error) => ImageSource::Unavailable(UnavailableSource {
-                    uri: media_source.normalized_uri,
-                    error,
-                }),
-            },
-            "video" => ImageSource::Unavailable(UnavailableSource {
-                uri: media_source.normalized_uri,
-                error: "Video sources are not implemented in the native Rust service yet"
-                    .to_string(),
-            }),
-            "camera" => ImageSource::Unavailable(UnavailableSource {
-                uri: media_source.normalized_uri,
-                error: "Camera sources are not implemented in the native Rust service yet"
-                    .to_string(),
-            }),
-            _ => ImageSource::Unavailable(UnavailableSource {
-                uri: media_source.normalized_uri,
-                error: format!("Unsupported image source: {spec}"),
-            }),
-        },
-        Err(_) => ImageSource::Local(LocalFolderSource::new(
-            media_source.id,
-            PathBuf::from(spec),
-            settings.image_extensions.clone(),
-            settings.audio_extensions.clone(),
-            settings.pdf_extensions.clone(),
-        )),
+pub(super) fn object_store_for(
+    scheme: &str,
+    bucket: &str,
+    settings: &SourceSettings,
+) -> Result<object_store::aws::AmazonS3, String> {
+    if bucket.trim().is_empty() {
+        return Err("object-store source is missing a bucket".to_string());
     }
-}
 
-fn path_from_url(url: &Url) -> PathBuf {
-    if url.scheme() == "file" {
-        return url
-            .to_file_path()
-            .unwrap_or_else(|_| PathBuf::from(url.path()));
-    }
-    let mut path = String::new();
-    if let Some(host) = url.host_str() {
-        path.push('/');
-        path.push_str(host);
-    }
-    path.push_str(url.path());
-    PathBuf::from(if path.is_empty() { url.path() } else { &path })
-}
-
-fn minio_uri(url: &Url) -> String {
-    let bucket = url.host_str().unwrap_or_default();
-    object_store_uri("minio", bucket, &normalized_object_prefix(url.path()))
-}
-
-fn s3_uri(url: &Url) -> String {
-    let bucket = url.host_str().unwrap_or_default();
-    object_store_uri("s3", bucket, &normalized_object_prefix(url.path()))
-}
-
-fn object_store_uri(scheme: &str, bucket: &str, key_or_prefix: &str) -> String {
-    if key_or_prefix.is_empty() {
-        format!("{scheme}://{bucket}")
+    let endpoint = object_store_endpoint(scheme, settings);
+    let access_key = object_store_access_key(scheme, settings);
+    let secret_key = object_store_secret_key(scheme, settings);
+    let region = if scheme == "s3" {
+        settings.s3_region.clone()
     } else {
-        format!(
-            "{scheme}://{bucket}/{}",
-            key_or_prefix.trim_start_matches('/')
-        )
+        settings
+            .s3_region
+            .clone()
+            .if_empty_then("us-east-1".to_string())
+    };
+    let allow_http = if scheme == "minio" {
+        !settings.minio_secure || settings.s3_allow_http
+    } else {
+        settings.s3_allow_http
+    };
+
+    let mut builder = AmazonS3Builder::from_env()
+        .with_bucket_name(bucket)
+        .with_region(region);
+    if let Some(endpoint) = endpoint {
+        builder = builder
+            .with_endpoint(endpoint)
+            .with_virtual_hosted_style_request(false);
+    }
+    if let Some(access_key) = access_key {
+        builder = builder.with_access_key_id(access_key);
+    }
+    if let Some(secret_key) = secret_key {
+        builder = builder.with_secret_access_key(secret_key);
+    }
+    if allow_http {
+        builder = builder.with_allow_http(true);
+    }
+    builder.build().map_err(|error| error.to_string())
+}
+
+fn object_store_endpoint(scheme: &str, settings: &SourceSettings) -> Option<String> {
+    let endpoint = match scheme {
+        "minio" => settings
+            .minio_endpoint
+            .clone()
+            .or_else(|| settings.s3_endpoint.clone()),
+        "s3" => settings
+            .s3_endpoint
+            .clone()
+            .or_else(|| settings.minio_endpoint.clone()),
+        _ => None,
+    }?;
+    Some(normalized_endpoint(
+        endpoint,
+        if scheme == "minio" {
+            settings.minio_secure
+        } else {
+            !settings.s3_allow_http
+        },
+    ))
+}
+
+fn normalized_endpoint(endpoint: String, secure: bool) -> String {
+    if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+        endpoint
+    } else if secure {
+        format!("https://{endpoint}")
+    } else {
+        format!("http://{endpoint}")
     }
 }
 
-fn normalized_object_prefix(path: &str) -> String {
-    path.trim_start_matches('/')
-        .trim_end_matches('/')
-        .to_string()
+fn object_store_access_key(scheme: &str, settings: &SourceSettings) -> Option<String> {
+    match scheme {
+        "minio" => settings
+            .minio_access_key
+            .clone()
+            .or_else(|| settings.s3_access_key_id.clone()),
+        "s3" => settings
+            .s3_access_key_id
+            .clone()
+            .or_else(|| settings.minio_access_key.clone()),
+        _ => None,
+    }
+}
+
+fn object_store_secret_key(scheme: &str, settings: &SourceSettings) -> Option<String> {
+    match scheme {
+        "minio" => settings
+            .minio_secret_key
+            .clone()
+            .or_else(|| settings.s3_secret_access_key.clone()),
+        "s3" => settings
+            .s3_secret_access_key
+            .clone()
+            .or_else(|| settings.minio_secret_key.clone()),
+        _ => None,
+    }
+}
+
+trait EmptyStringDefault {
+    fn if_empty_then(self, default: String) -> String;
+}
+
+impl EmptyStringDefault for String {
+    fn if_empty_then(self, default: String) -> String {
+        if self.trim().is_empty() {
+            default
+        } else {
+            self
+        }
+    }
 }
 
 fn object_relative_path(key: &str, prefix: &str) -> String {
@@ -201,4 +248,35 @@ fn object_relative_path(key: &str, prefix: &str) -> String {
         .map(|relative| relative.trim_start_matches('/').to_string())
         .filter(|relative| !relative.is_empty())
         .unwrap_or_else(|| key.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{object_relative_path, ObjectStoreSource};
+    use crate::config::Settings;
+
+    #[test]
+    fn object_store_uri_normalization_preserves_bucket_and_prefix() {
+        let source_uri = |url| {
+            ObjectStoreSource::from_url("id", url, &Settings::default())
+                .unwrap()
+                .uri
+        };
+        let minio = url::Url::parse("minio://images/catalog/").unwrap();
+        let s3 = url::Url::parse("s3://archive/family/2024").unwrap();
+        assert_eq!(source_uri(&minio), "minio://images/catalog");
+        assert_eq!(source_uri(&s3), "s3://archive/family/2024");
+    }
+
+    #[test]
+    fn object_relative_paths_trim_configured_prefix() {
+        assert_eq!(
+            object_relative_path("family/2024/photo.jpg", "family/2024"),
+            "photo.jpg"
+        );
+        assert_eq!(
+            object_relative_path("other/photo.jpg", "family/2024"),
+            "other/photo.jpg"
+        );
+    }
 }

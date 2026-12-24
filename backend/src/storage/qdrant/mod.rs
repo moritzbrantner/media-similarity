@@ -1,7 +1,11 @@
-include!("store.rs");
-include!("operations.rs");
-include!("http.rs");
-include!("dto.rs");
-include!("schema.rs");
-include!("payload_indexes.rs");
-include!("filters.rs");
+//! Qdrant adapter for [`MediaVectorStore`](super::MediaVectorStore).
+
+mod collection;
+mod filters;
+mod http;
+mod points;
+mod store;
+
+pub use http::QdrantHttpOptions;
+pub(crate) use points::parse_capture_time_epoch;
+pub use store::QdrantImageStore;
