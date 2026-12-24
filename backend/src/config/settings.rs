@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -74,7 +75,6 @@ pub struct Settings {
     pub audio_transcription_compute_type: String,
     pub audio_transcription_threads: Option<usize>,
     pub audio_transcription_auto_download: bool,
-    pub audio_transcription_cache_dir: Option<PathBuf>,
     pub audio_transcription_batch_chunks: bool,
     pub audio_transcription_max_batch_size: Option<usize>,
     pub media_sources_file: PathBuf,
@@ -94,8 +94,6 @@ pub struct Settings {
     pub s3_allow_http: bool,
     pub video_frame_stride: u32,
     pub video_max_frames: Option<u32>,
-    pub camera_frame_stride: u32,
-    pub camera_max_frames: u32,
     pub default_search_limit: u32,
     pub duplicate_hash_distance: u32,
     pub max_upload_mb: u32,
@@ -117,8 +115,9 @@ pub struct Settings {
     pub ocr_command: String,
     pub ocr_language: Option<String>,
     pub ocr_max_frames: usize,
-    pub bind_addr: String,
+    pub bind_addr: SocketAddr,
     pub frontend_serving_enabled: bool,
+    pub frontend_dist_dir: PathBuf,
 }
 
 impl Default for Settings {
@@ -174,7 +173,6 @@ impl Default for Settings {
             audio_transcription_compute_type: "automatic".to_string(),
             audio_transcription_threads: None,
             audio_transcription_auto_download: false,
-            audio_transcription_cache_dir: None,
             audio_transcription_batch_chunks: true,
             audio_transcription_max_batch_size: Some(4),
             media_sources_file: PathBuf::from("config/media-sources.txt"),
@@ -194,8 +192,6 @@ impl Default for Settings {
             s3_allow_http: false,
             video_frame_stride: 30,
             video_max_frames: None,
-            camera_frame_stride: 30,
-            camera_max_frames: 100,
             default_search_limit: 12,
             duplicate_hash_distance: 8,
             max_upload_mb: 20,
@@ -217,8 +213,9 @@ impl Default for Settings {
             ocr_command: "tesseract".to_string(),
             ocr_language: Some("eng".to_string()),
             ocr_max_frames: 4,
-            bind_addr: "127.0.0.1:8000".to_string(),
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 8000)),
             frontend_serving_enabled: true,
+            frontend_dist_dir: PathBuf::from("frontend/dist"),
         }
     }
 }

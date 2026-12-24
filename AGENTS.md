@@ -1,8 +1,8 @@
 # AGENTS.md
 
-## Project Purpose
-
-Native Rust media similarity service with a React/Vite frontend. The backend indexes local image, GIF, video, and audio sources, writes thumbnails/uploads under local data directories, stores vectors in Qdrant, and serves the static frontend bundle built by `bun run build`.
+Media similarity search: a Rust service that indexes local folders and object stores into Qdrant, and
+a React UI to search them. Setup, configuration, API and all commands are in `README.md`. The
+project's terms are in `CONTEXT.md`, decisions in `docs/adr/`.
 
 ## Authority boundaries
 
@@ -12,111 +12,50 @@ Machine-readable in `.repository.toml` (`[architecture]`); keep both lists ident
 - Adapts: `audio-analysis/audio-capabilities`, `visual-analysis/image-capabilities`, `visual-analysis/video-capabilities`, `nlp-stack/text-transcripts`, `moenarch-foundation/model-runtime`, `moenarch-foundation/vector-math`, `media-intelligence/multimodal-evidence`, `search-engine/metadata-index`
 - Non-authoritative: `audio-analysis/audio-capabilities`, `visual-analysis/image-capabilities`, `visual-analysis/video-capabilities`, `nlp-stack/text-transcripts`, `moenarch-foundation/model-runtime`, `moenarch-foundation/vector-math`, `media-intelligence/multimodal-evidence`, `search-engine/metadata-index`
 
-## Repository Map
+## Where things go
 
-- `backend/src/`: Rust Axum service, indexing, media decoding, pHash/vector search, Qdrant integration, and thumbnail/upload handling.
-- `backend/src/app.rs`: Backend orchestration: settings, shared state, routes, static frontend serving, and Axum startup.
-- `backend/src/workers/`: Rust worker modules for indexing, search, sources, media decoding/analysis, OCR, face/voice handling, thumbnails, and embeddings. These are modules inside the single backend process, not separate containers.
-- `backend/tests/`: Rust integration tests.
-- `frontend/`: React, TypeScript, Tailwind, and React Query frontend source.
-- `frontend/dist/`: Vite build output served by the Rust backend. It is generated and ignored, not committed: run `bun run build` before serving the UI from the backend. With frontend serving enabled and no built bundle, the backend refuses to start.
-- `tests/e2e/`: Playwright UI tests. API and thumbnail routes are mocked in the tests.
-- `.github/workflows/verify.yml`: canonical CI for frontend format/build, Storybook, browser acceptance, Rust clippy/tests, and Qdrant integration smoke.
-- `docker-compose.yml`: Local app, Qdrant, seed-data, and Rust test containers.
+Backend (`backend/src/`), one process:
 
-## Required Local Shape
+- `config/`: the only place that reads the service's environment. A setting needs a default in
+  `settings.rs`, a line in `env.rs`, `.env.example`, `docker-compose.yml` and the README table; a test
+  checks the example file and Compose.
+- `domain/`: data stored in Qdrant and returned by the API. It must not import capability crates
+  (`bun run check:architecture`, `docs/dependency-boundaries.md`).
+- `api/`: routes, request parsing and error mapping. `app/`: router, startup and shutdown.
+- `storage/`: the `MediaVectorStore` trait, the Qdrant adapter and the optional metadata index.
+- `workers/sources/`: reading local folders and object stores. `workers/indexer/`: planning, running
+  and recording an index run, one file per media kind.
+- `workers/media/`: the only adapters to the `moenarch-*` crates, FFmpeg, Poppler and Tesseract.
+  Convert their types to our own here.
+- `backend/tests/`: behaviour through the public API with a fake Qdrant.
 
-- Use Bun for frontend commands. The lockfile is `bun.lock`.
-- Registry dependencies are the distribution contract. Ordinary development needs no sibling checkouts (`.coding-tooling.source-deps.json` declares no standing patches). A task that deliberately changes a capability together with this application may add a task-scoped exact source override (see `docs/dependency-boundaries.md`), prepare that sibling checkout at its pinned revision and run `bash scripts/source-deps activate`, then remove the override when the migration lands. Missing local source is an error; do not add authenticated Git fallback.
-- Do not publish crates or start a release train merely to make an unreleased capability available during implementation.
-- Docker Compose is needed for `bun dev` and the full app stack.
-- `ffmpeg` and `ffprobe` are required for video/audio runtime behavior.
-- Playwright needs Chromium installed once with `bunx playwright install chromium`.
+Frontend (`frontend/src/`): `pages/` per route, `features/` for logic shared by pages, `api/` and
+`types/` for the HTTP contract. `tests/e2e/` runs against mocked API routes.
 
-## Standard Commands
+`wasm/similarity/` is the browser-only showcase. Python is only used for repository scripts.
 
-- Install frontend dependencies: `bun install`
-- Activate exact capability source revisions: `bash scripts/source-deps activate`
-- Inspect source mode: `bash scripts/source-deps status`
-- Return to registry-only resolution: `bash scripts/source-deps deactivate`
-- Start the development stack and Vite UI with hot reload: `bun dev`
-- Start only Docker services used by the Vite dev server: `bun run dev:containers`
-- Start the background API, static web UI, and Qdrant service stack: `bun run service:up`
-- Stop the background service stack without deleting volumes: `bun run service:down`
-- Inspect the background service stack: `bun run service:ps`
-- Remove service containers, orphans, and disposable volumes: `bun run service:clean`
-- Fast meaningful test suite: `bun run test`
-- UI end-to-end tests: `bun run test:e2e`
-- Static checks: `bun run lint`
-- Frontend format check: `bun run format:check`
-- Rust format check: `bun run format:check:rust`
-- Write frontend formatting changes: `bun run format`
-- Write Rust formatting changes: `bun run format:rust`
-- Frontend production build into the ignored `frontend/dist/`: `bun run build`
-- Rust binary build: `bun run build:rust`
-- Full local verification: `bun run verify`
-- Repo hygiene report: `bun run check:hygiene`
+## Rules that are easy to break
 
-There is no safe release or publish script in this repo. The root package is private and the Rust crate has `publish = false`.
+- Stored data must stay readable: Qdrant payloads and vectors, the indexing ledger, workflows, smart
+  albums and the voice registry. Every change to `workers/indexer/profile.rs` makes users reindex.
+- A missing model must be visible to the user. Do not add a heuristic that silently replaces one.
+- `frontend/dist/` is not committed. The backend refuses to start without it unless
+  `FRONTEND_SERVING_ENABLED=false`.
+- Capability crates come from the registry. For a change across repositories use a temporary source
+  override (`docs/dependency-boundaries.md`), never commit `.cargo/config.toml`, and do not publish a
+  crate only to unblock work here.
+- Nothing here is released or published.
 
-## Verification Notes
+## Commands
 
-`bun run verify` runs the hygiene report, frontend format check, TypeScript/Rust static checks, Rust tests, Playwright tests, and frontend build. When current unpublished capability work is involved, activate source mode first. It may be slower than the fast Rust test command.
-
-Source-mode verification in the local multi-repository workspace is valid implementation evidence. GitHub-hosted CI must not require private sibling-repository credentials merely to reproduce that workspace. Registry-only dependency verification is a separate distribution/release concern and must not force publication during feature work.
-
-Always run `bun run lint` before finishing a job. If linting cannot be run, report the blocker in the final response.
-
-CI intentionally keeps frontend and Rust jobs separate. Do not change existing `build` or `format:check` behavior without checking `.github/workflows/verify.yml`.
-
-## Files Agents Should Not Edit Manually
-
-- `bun.lock` and `backend/Cargo.lock`: update only through the package manager.
-- `.cargo/config.toml`: generated source-mode state; never commit it.
-- `frontend/dist/`, `node_modules/`, `backend/target/`, `data/`, `backend/data/`, `sample-images/`, `uploads/`, `thumbnails/`, `playwright-report/`, `test-results/`, and `benchmarks/results/`: local/generated directories that should stay ignored.
-- `.env` and `.env.local`: local configuration. Keep `.env.example` checked in.
-
-## Expensive Or Stateful Commands
-
-- `bun dev` starts Docker Compose and leaves containers running.
-- `docker compose up --build -d` can rebuild the Rust app image.
-- `cargo clippy --manifest-path backend/Cargo.toml --all-targets -- -D warnings` and `cargo test --manifest-path backend/Cargo.toml` exercise the active dependency mode.
-- `bun run build` writes the ignored static frontend bundle under `frontend/dist`.
-- Seed commands can download sample face images into `sample-images/`.
-
-Python support and PyO3 extension packaging have been removed. Do not add Python package entrypoints or Python benchmark/test harnesses unless the project explicitly reintroduces them.
-
-## Docker And Codex/T3 Cleanup
-
-This project uses Docker services for local development or tests: `qdrant`.
-
-Standard commands:
-
-- `service:up`: start the persistent API, static web UI, and Qdrant service stack.
-- `service:down`: stop the persistent service stack without deleting volumes.
-- `service:clean`: remove compose services, orphans, and disposable volumes.
-- `service:ps`: show service stack state.
-- `services:up`: start Qdrant only for local development support.
-- `services:down`: stop Qdrant without deleting volumes.
-- `services:clean`: remove compose services, orphans, and disposable volumes.
-- `services:ps`: show compose service state.
-- `test:with-services`: run Docker-dependent tests through trap-based cleanup.
-- `check:hygiene`: print git status, upstream/ahead-behind, and Docker state.
-
-Codex/T3 rules:
-
-- Run `git status --short` before editing and before the final response.
-- Run `bun run lint` before the final response, and report any lint failures or blockers.
-- Preserve unrelated dirty files; do not mix them into commits.
-- Prefer `test:with-services` for tests that need Docker.
-- Do not run raw `docker compose up` for tests unless you also add trap-based cleanup.
-- Before finalizing Docker-sensitive work, run `services:ps` or `docker compose ps` and report remaining containers.
-- Use `service:down` after background service sessions and `services:down` after Qdrant-only dev sessions. Use clean commands only when deleting disposable test data is acceptable.
-- Format touched files only unless the task explicitly asks for a repo-wide format.
-
-## Domain context
-
-- Domain context: `docs/agents/domain.md`
+- `bun install`, `bun dev` (starts Qdrant in Docker and leaves it running; stop with
+  `bun run services:down`).
+- Before pushing: `bun run format`, `bun run format:rust`, `bun run lint` and the tests of what you
+  changed (`cargo test --manifest-path backend/Cargo.toml <filter>`, `bunx playwright test <file>`).
+  CI runs the rest; `docs/ci-verification.md` says which job owns what.
+- Tests that need Qdrant: `bun run test:with-services` or `bun run test:qdrant:smoke`. They stop what
+  they started.
+- `services:clean` and `service:clean` delete volumes.
 
 ## Shared conventions
 

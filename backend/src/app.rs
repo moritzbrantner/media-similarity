@@ -1,5 +1,3 @@
-use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use tracing_subscriber::EnvFilter;
@@ -24,8 +22,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&settings.thumbnail_dir)?;
     std::fs::create_dir_all(&settings.upload_dir)?;
 
-    let static_dir = static_dir();
-    ensure_frontend_built(&settings, &static_dir)?;
+    ensure_frontend_built(&settings)?;
     let app_state = Arc::new(AppState::new(settings.clone()));
     lifecycle::initialize_startup_index_job(app_state.clone(), &settings);
     lifecycle::initialize_background_services(app_state.clone());
@@ -36,10 +33,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         crate::workers::media::models::warm_model_checksum_cache(&checksum_settings)
     });
 
-    let app = router::build_app_router(static_dir.clone(), app_state.clone(), &settings);
-    let addr: SocketAddr = settings.bind_addr.parse()?;
-    tracing::info!(%addr, "starting image similarity service");
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let app = router::build_app_router(
+        settings.frontend_dist_dir.clone(),
+        app_state.clone(),
+        &settings,
+    );
+    tracing::info!(addr = %settings.bind_addr, "starting image similarity service");
+    let listener = tokio::net::TcpListener::bind(settings.bind_addr).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(lifecycle::shutdown_signal(app_state))
         .await?;
@@ -49,10 +49,8 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// The frontend bundle is build output and is not committed, so serving it
 /// requires `bun run build` (or a FRONTEND_DIST_DIR pointing at a built
 /// bundle). Refuse to start instead of serving a missing UI.
-fn ensure_frontend_built(
-    settings: &Settings,
-    static_dir: &std::path::Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn ensure_frontend_built(settings: &Settings) -> Result<(), Box<dyn std::error::Error>> {
+    let static_dir = &settings.frontend_dist_dir;
     if !settings.frontend_serving_enabled || static_dir.join("index.html").is_file() {
         return Ok(());
     }
@@ -61,11 +59,4 @@ fn ensure_frontend_built(
         static_dir.display()
     )
     .into())
-}
-
-fn static_dir() -> PathBuf {
-    std::env::var("FRONTEND_DIST_DIR")
-        .or_else(|_| std::env::var("STATIC_DIR"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("frontend/dist"))
 }
