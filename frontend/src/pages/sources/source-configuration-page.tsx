@@ -18,7 +18,6 @@ import type {
   SourceConfigResponse,
   SourcePreviewResponse,
 } from "../../types";
-import { completeIndexingConfig } from "./indexing-configuration-page";
 import { Metric } from "./components/source-config/metric";
 import { ModelStatusPanel } from "./components/source-config/model-status-panel";
 import type { SourceDraft } from "./components/source-config/source-draft";
@@ -213,7 +212,7 @@ export function SourceConfigurationPage({
     return null;
   }
 
-  const indexing = completeIndexingConfig(config.indexing);
+  const indexing = config.indexing;
   const requiredModelRoles = Array.from(
     new Set(preview?.sources.flatMap((entry) => entry.inventory?.required_model_roles ?? []) ?? []),
   );
