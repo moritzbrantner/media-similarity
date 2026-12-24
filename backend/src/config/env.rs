@@ -1,19 +1,22 @@
 //! Reads [`Settings`] from the environment and an optional `.env` file.
 
-use std::env;
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use super::source_list::{parse_image_sources, read_media_sources_files};
 use super::vars::{
-    bool_var, bounded_f32_var, bounded_u32_var, bounded_u64_var, bounded_usize_var,
-    optional_bounded_u32_var, optional_bounded_usize_var, optional_string_var, path_var,
-    string_var,
+    bool_var, number_var, optional_number_var, optional_string_var, path_var, string_var,
 };
 use super::{parse_extensions, Settings};
 
 impl Settings {
     pub fn from_env() -> Result<Self, String> {
-        dotenvy::dotenv().ok();
+        if let Err(error) = dotenvy::dotenv() {
+            if !error.not_found() {
+                return Err(format!("could not read .env: {error}"));
+            }
+        }
         let defaults = Self::default();
         let media_sources_file = path_var("MEDIA_SOURCES_FILE", defaults.media_sources_file);
         let media_sources_seed_file = optional_string_var("MEDIA_SOURCES_SEED_FILE")
@@ -28,17 +31,15 @@ impl Settings {
                 media_sources_file_is_set,
             )?,
         };
-        let qdrant_request_timeout_ms = bounded_u64_var(
+        let qdrant_request_timeout_ms = number_var(
             "QDRANT_REQUEST_TIMEOUT_MS",
             defaults.qdrant_request_timeout_ms,
-            1_000,
-            600_000,
+            1_000..=600_000,
         )?;
-        let qdrant_connect_timeout_ms = bounded_u64_var(
+        let qdrant_connect_timeout_ms = number_var(
             "QDRANT_CONNECT_TIMEOUT_MS",
             defaults.qdrant_connect_timeout_ms,
-            100,
-            60_000,
+            100..=60_000,
         )?;
         if qdrant_connect_timeout_ms > qdrant_request_timeout_ms {
             return Err(
@@ -48,7 +49,7 @@ impl Settings {
         }
         Ok(Self {
             source_image_dir: path_var("SOURCE_IMAGE_DIR", defaults.source_image_dir),
-            qdrant_url: string_var("QDRANT_URL", defaults.qdrant_url),
+            qdrant_url: qdrant_url_var(defaults.qdrant_url)?,
             qdrant_collection: string_var("QDRANT_COLLECTION", defaults.qdrant_collection),
             metadata_filter_provider: optional_string_var("METADATA_FILTER_PROVIDER")
                 .as_deref()
@@ -57,23 +58,21 @@ impl Settings {
             metadata_index_dir: path_var("METADATA_INDEX_DIR", defaults.metadata_index_dir),
             qdrant_request_timeout_ms,
             qdrant_connect_timeout_ms,
-            qdrant_retry_attempts: bounded_u32_var(
+            qdrant_retry_attempts: number_var(
                 "QDRANT_RETRY_ATTEMPTS",
                 defaults.qdrant_retry_attempts,
-                0,
-                5,
+                0..=5,
             )?,
-            qdrant_retry_backoff_ms: bounded_u64_var(
+            qdrant_retry_backoff_ms: number_var(
                 "QDRANT_RETRY_BACKOFF_MS",
                 defaults.qdrant_retry_backoff_ms,
-                10,
-                10_000,
+                10..=10_000,
             )?,
             clip_model_name: string_var("CLIP_MODEL_NAME", defaults.clip_model_name),
             visual_embedding_enabled: bool_var(
                 "VISUAL_EMBEDDING_ENABLED",
                 defaults.visual_embedding_enabled,
-            ),
+            )?,
             visual_embedding_backend: string_var(
                 "VISUAL_EMBEDDING_BACKEND",
                 defaults.visual_embedding_backend,
@@ -86,17 +85,15 @@ impl Settings {
                 "VISUAL_EMBEDDING_PREPROCESSOR_PATH",
                 defaults.visual_embedding_preprocessor_path,
             ),
-            visual_embedding_vector_size: bounded_usize_var(
+            visual_embedding_vector_size: number_var(
                 "VISUAL_EMBEDDING_VECTOR_SIZE",
                 defaults.visual_embedding_vector_size,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
-            visual_embedding_batch_size: bounded_usize_var(
+            visual_embedding_batch_size: number_var(
                 "VISUAL_EMBEDDING_BATCH_SIZE",
                 defaults.visual_embedding_batch_size,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
             thumbnail_dir: path_var("THUMBNAIL_DIR", defaults.thumbnail_dir),
             upload_dir: path_var("UPLOAD_DIR", defaults.upload_dir),
@@ -113,30 +110,20 @@ impl Settings {
                 .map(PathBuf::from)
                 .or(defaults.model_hf_cache_dir),
             model_hf_token: optional_string_var("MODEL_HF_TOKEN").or(defaults.model_hf_token),
-            image_extensions: match env::var("IMAGE_EXTENSIONS") {
-                Ok(value) => parse_extensions(&value)?,
-                Err(_) => defaults.image_extensions,
-            },
-            audio_extensions: match env::var("AUDIO_EXTENSIONS") {
-                Ok(value) => parse_extensions(&value)?,
-                Err(_) => defaults.audio_extensions,
-            },
-            pdf_extensions: match env::var("PDF_EXTENSIONS") {
-                Ok(value) => parse_extensions(&value)?,
-                Err(_) => defaults.pdf_extensions,
-            },
-            pdf_render_dpi: bounded_u32_var("PDF_RENDER_DPI", defaults.pdf_render_dpi, 72, 300)?,
-            pdf_max_pages: bounded_u32_var("PDF_MAX_PAGES", defaults.pdf_max_pages, 1, 10_000)?,
-            pdf_summary_pages: bounded_usize_var(
+            image_extensions: extensions_var("IMAGE_EXTENSIONS", defaults.image_extensions)?,
+            audio_extensions: extensions_var("AUDIO_EXTENSIONS", defaults.audio_extensions)?,
+            pdf_extensions: extensions_var("PDF_EXTENSIONS", defaults.pdf_extensions)?,
+            pdf_render_dpi: number_var("PDF_RENDER_DPI", defaults.pdf_render_dpi, 72..=300)?,
+            pdf_max_pages: number_var("PDF_MAX_PAGES", defaults.pdf_max_pages, 1..=10_000)?,
+            pdf_summary_pages: number_var(
                 "PDF_SUMMARY_PAGES",
                 defaults.pdf_summary_pages,
-                1,
-                256,
+                1..=256,
             )?,
             audio_transcription_enabled: bool_var(
                 "AUDIO_TRANSCRIPTION_ENABLED",
                 defaults.audio_transcription_enabled,
-            ),
+            )?,
             audio_transcription_provider: audio_transcription_provider_var(
                 defaults.audio_transcription_provider,
             )?,
@@ -151,26 +138,21 @@ impl Settings {
             audio_transcription_compute_type: audio_transcription_compute_type_var(
                 defaults.audio_transcription_compute_type,
             )?,
-            audio_transcription_threads: optional_bounded_usize_var(
+            audio_transcription_threads: optional_number_var(
                 "AUDIO_TRANSCRIPTION_THREADS",
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
             audio_transcription_auto_download: bool_var(
                 "AUDIO_TRANSCRIPTION_AUTO_DOWNLOAD",
                 defaults.audio_transcription_auto_download,
-            ),
-            audio_transcription_cache_dir: optional_string_var("AUDIO_TRANSCRIPTION_CACHE_DIR")
-                .map(PathBuf::from)
-                .or(defaults.audio_transcription_cache_dir),
+            )?,
             audio_transcription_batch_chunks: bool_var(
                 "AUDIO_TRANSCRIPTION_BATCH_CHUNKS",
                 defaults.audio_transcription_batch_chunks,
-            ),
-            audio_transcription_max_batch_size: optional_bounded_usize_var(
+            )?,
+            audio_transcription_max_batch_size: optional_number_var(
                 "AUDIO_TRANSCRIPTION_MAX_BATCH_SIZE",
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?
             .or(defaults.audio_transcription_max_batch_size),
             media_sources_file,
@@ -179,93 +161,72 @@ impl Settings {
             startup_indexing_enabled: bool_var(
                 "STARTUP_INDEXING_ENABLED",
                 defaults.startup_indexing_enabled,
-            ),
+            )?,
             source_watching_enabled: bool_var(
                 "SOURCE_WATCHING_ENABLED",
                 defaults.source_watching_enabled,
-            ),
-            source_watching_debounce_ms: bounded_u64_var(
+            )?,
+            source_watching_debounce_ms: number_var(
                 "SOURCE_WATCHING_DEBOUNCE_MS",
                 defaults.source_watching_debounce_ms,
-                100,
-                600_000,
+                100..=600_000,
             )?,
             minio_endpoint: optional_string_var("MINIO_ENDPOINT"),
             minio_access_key: optional_string_var("MINIO_ACCESS_KEY"),
             minio_secret_key: optional_string_var("MINIO_SECRET_KEY"),
-            minio_secure: bool_var("MINIO_SECURE", defaults.minio_secure),
+            minio_secure: bool_var("MINIO_SECURE", defaults.minio_secure)?,
             s3_endpoint: optional_string_var("S3_ENDPOINT"),
             s3_access_key_id: optional_string_var("S3_ACCESS_KEY_ID"),
             s3_secret_access_key: optional_string_var("S3_SECRET_ACCESS_KEY"),
             s3_region: string_var("S3_REGION", defaults.s3_region),
-            s3_allow_http: bool_var("S3_ALLOW_HTTP", defaults.s3_allow_http),
-            video_frame_stride: bounded_u32_var(
+            s3_allow_http: bool_var("S3_ALLOW_HTTP", defaults.s3_allow_http)?,
+            video_frame_stride: number_var(
                 "VIDEO_FRAME_STRIDE",
                 defaults.video_frame_stride,
-                1,
-                u32::MAX,
+                1..=u32::MAX,
             )?,
-            video_max_frames: optional_bounded_u32_var("VIDEO_MAX_FRAMES", 1, u32::MAX)?,
-            camera_frame_stride: bounded_u32_var(
-                "CAMERA_FRAME_STRIDE",
-                defaults.camera_frame_stride,
-                1,
-                u32::MAX,
-            )?,
-            camera_max_frames: bounded_u32_var(
-                "CAMERA_MAX_FRAMES",
-                defaults.camera_max_frames,
-                1,
-                u32::MAX,
-            )?,
-            default_search_limit: bounded_u32_var(
+            video_max_frames: optional_number_var("VIDEO_MAX_FRAMES", 1..=u32::MAX)?,
+            default_search_limit: number_var(
                 "DEFAULT_SEARCH_LIMIT",
                 defaults.default_search_limit,
-                1,
-                100,
+                1..=100,
             )?,
-            duplicate_hash_distance: bounded_u32_var(
+            duplicate_hash_distance: number_var(
                 "DUPLICATE_HASH_DISTANCE",
                 defaults.duplicate_hash_distance,
-                0,
-                64,
+                0..=64,
             )?,
-            max_upload_mb: bounded_u32_var("MAX_UPLOAD_MB", defaults.max_upload_mb, 1, 200)?,
-            vector_size: bounded_usize_var("VECTOR_SIZE", defaults.vector_size, 1, usize::MAX)?,
-            gif_sample_frames: bounded_usize_var(
+            max_upload_mb: number_var("MAX_UPLOAD_MB", defaults.max_upload_mb, 1..=200)?,
+            vector_size: number_var("VECTOR_SIZE", defaults.vector_size, 1..=usize::MAX)?,
+            gif_sample_frames: number_var(
                 "GIF_SAMPLE_FRAMES",
                 defaults.gif_sample_frames,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
-            gif_max_decode_frames: bounded_usize_var(
+            gif_max_decode_frames: number_var(
                 "GIF_MAX_DECODE_FRAMES",
                 defaults.gif_max_decode_frames,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
-            gif_preview_frames: bounded_usize_var(
+            gif_preview_frames: number_var(
                 "GIF_PREVIEW_FRAMES",
                 defaults.gif_preview_frames,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
-            gif_default_frame_delay_ms: bounded_u32_var(
+            gif_default_frame_delay_ms: number_var(
                 "GIF_DEFAULT_FRAME_DELAY_MS",
                 defaults.gif_default_frame_delay_ms,
-                1,
-                u32::MAX,
+                1..=u32::MAX,
             )?,
-            gif_motion_weight: bounded_f32_var(
+            gif_motion_weight: number_var(
                 "GIF_MOTION_WEIGHT",
                 defaults.gif_motion_weight,
-                0.0,
-                1.0,
+                0.0..=1.0,
             )?,
             face_analysis_enabled: bool_var(
                 "FACE_ANALYSIS_ENABLED",
                 defaults.face_analysis_enabled,
-            ),
+            )?,
             face_detection_model_path: path_var(
                 "FACE_DETECTION_MODEL_PATH",
                 defaults.face_detection_model_path,
@@ -274,46 +235,70 @@ impl Settings {
                 "FACE_EMBEDDING_MODEL_PATH",
                 defaults.face_embedding_model_path,
             ),
-            face_embedding_vector_size: bounded_usize_var(
+            face_embedding_vector_size: number_var(
                 "FACE_EMBEDDING_VECTOR_SIZE",
                 defaults.face_embedding_vector_size,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
-            face_detection_min_confidence: bounded_f32_var(
+            face_detection_min_confidence: number_var(
                 "FACE_DETECTION_MIN_CONFIDENCE",
                 defaults.face_detection_min_confidence,
-                0.0,
-                1.0,
+                0.0..=1.0,
             )?,
-            face_cluster_threshold: bounded_f32_var(
+            face_cluster_threshold: number_var(
                 "FACE_CLUSTER_THRESHOLD",
                 defaults.face_cluster_threshold,
-                0.0,
-                2.0,
+                0.0..=2.0,
             )?,
-            face_min_cluster_images: bounded_u32_var(
+            face_min_cluster_images: number_var(
                 "FACE_MIN_CLUSTER_IMAGES",
                 defaults.face_min_cluster_images,
-                1,
-                u32::MAX,
+                1..=u32::MAX,
             )?,
-            face_max_frames_per_media: bounded_usize_var(
+            face_max_frames_per_media: number_var(
                 "FACE_MAX_FRAMES_PER_MEDIA",
                 defaults.face_max_frames_per_media,
-                1,
-                usize::MAX,
+                1..=usize::MAX,
             )?,
-            ocr_enabled: bool_var("OCR_ENABLED", defaults.ocr_enabled),
+            ocr_enabled: bool_var("OCR_ENABLED", defaults.ocr_enabled)?,
             ocr_command: string_var("OCR_COMMAND", defaults.ocr_command),
             ocr_language: optional_string_var("OCR_LANGUAGE").or(defaults.ocr_language),
-            ocr_max_frames: bounded_usize_var("OCR_MAX_FRAMES", defaults.ocr_max_frames, 1, 64)?,
-            bind_addr: string_var("BIND_ADDR", defaults.bind_addr),
+            ocr_max_frames: number_var("OCR_MAX_FRAMES", defaults.ocr_max_frames, 1..=64)?,
+            bind_addr: bind_addr_var(defaults.bind_addr)?,
             frontend_serving_enabled: bool_var(
                 "FRONTEND_SERVING_ENABLED",
                 defaults.frontend_serving_enabled,
-            ),
+            )?,
+            frontend_dist_dir: path_var("FRONTEND_DIST_DIR", defaults.frontend_dist_dir),
         })
+    }
+}
+
+fn extensions_var(name: &str, default: BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    match optional_string_var(name) {
+        Some(value) => parse_extensions(&value).map_err(|error| format!("{name}: {error}")),
+        None => Ok(default),
+    }
+}
+
+fn qdrant_url_var(default: String) -> Result<String, String> {
+    let value = string_var("QDRANT_URL", default);
+    match reqwest::Url::parse(&value) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(value),
+        _ => Err(format!(
+            "QDRANT_URL must be an http or https URL such as http://127.0.0.1:6333, got `{value}`"
+        )),
+    }
+}
+
+fn bind_addr_var(default: SocketAddr) -> Result<SocketAddr, String> {
+    match optional_string_var("BIND_ADDR") {
+        Some(value) => value.parse().map_err(|_| {
+            format!(
+                "BIND_ADDR must be an IP address with a port such as 127.0.0.1:8000, got `{value}`"
+            )
+        }),
+        None => Ok(default),
     }
 }
 

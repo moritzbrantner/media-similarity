@@ -147,7 +147,7 @@ fn default_pdf_extensions_include_pdf() {
 
 #[test]
 fn default_bind_addr_is_localhost() {
-    assert_eq!(Settings::default().bind_addr, "127.0.0.1:8000");
+    assert_eq!(Settings::default().bind_addr.to_string(), "127.0.0.1:8000");
 }
 
 #[test]
@@ -355,6 +355,117 @@ fn implicit_missing_media_source_target_without_seed_falls_back_to_default_sourc
     assert_eq!(
         settings.source_specs(),
         vec![source_dir.to_string_lossy().to_string()]
+    );
+}
+
+#[test]
+fn unreadable_values_name_the_variable_and_the_value() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    for (name, value) in [
+        ("OCR_ENABLED", "ture"),
+        ("PDF_MAX_PAGES", "many"),
+        ("GIF_MOTION_WEIGHT", "NaN"),
+        ("QDRANT_URL", "qdrant:6333"),
+        ("BIND_ADDR", "localhost"),
+    ] {
+        let _env = EnvGuard::set([("IMAGE_SOURCES", Some("/images")), (name, Some(value))]);
+
+        let error = Settings::from_env().unwrap_err();
+
+        assert!(error.contains(name), "{error}");
+        assert!(error.contains(value), "{error}");
+    }
+}
+
+#[test]
+fn switches_accept_their_usual_spellings() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    for (value, enabled) in [
+        ("On", true),
+        ("1", true),
+        ("no", false),
+        ("0", false),
+        ("", true),
+    ] {
+        let _env = EnvGuard::set([
+            ("IMAGE_SOURCES", Some("/images")),
+            ("OCR_ENABLED", Some(value)),
+        ]);
+
+        assert_eq!(Settings::from_env().unwrap().ocr_enabled, enabled);
+    }
+}
+
+#[test]
+fn broken_env_file_is_an_error() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let temp = TestTempDir::new();
+    fs::write(temp.path().join(".env"), "OCR_LANGUAGE=eng deu\n").unwrap();
+    let _dir = CurrentDirGuard::set(temp.path());
+    let _env = EnvGuard::set([("IMAGE_SOURCES", Some("/images"))]);
+
+    let error = Settings::from_env().unwrap_err();
+
+    assert!(error.contains(".env"), "{error}");
+}
+
+/// Variables the service reads. The legacy alias and the frontend bundle, which the API container
+/// does not serve, are deliberately not forwarded by Compose.
+#[test]
+fn every_variable_is_in_the_env_example_and_in_compose() {
+    let env_example = include_str!("../../../.env.example");
+    let compose = include_str!("../../../docker-compose.yml");
+    let names = include_str!("env.rs")
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|text| {
+            text.contains('_')
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(names.len() > 60, "{names:?}");
+    for name in names {
+        let documented = env_example.lines().any(|line| {
+            line.trim_start_matches("# ")
+                .starts_with(&format!("{name}="))
+        });
+        if name == "AUDIO_TRANSCRIPTION_MODEL" {
+            assert!(!documented, "{name} is only kept for old .env files");
+            continue;
+        }
+        assert!(documented, "{name} is missing in .env.example");
+        if name != "FRONTEND_DIST_DIR" {
+            assert!(
+                compose.contains(&format!("\n  {name}: ")),
+                "{name} is missing in docker-compose.yml"
+            );
+        }
+    }
+}
+
+#[test]
+fn env_example_states_the_defaults() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let values = dotenvy::from_read_iter(include_bytes!("../../../.env.example").as_slice())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let _env = values
+        .iter()
+        .map(|(name, value)| EnvGuard::set([(name.clone().leak() as &str, Some(value.as_str()))]))
+        .collect::<Vec<_>>();
+    let _sources = EnvGuard::set([("IMAGE_SOURCES", Some("/images"))]);
+
+    let settings = Settings::from_env().unwrap();
+
+    assert_eq!(
+        settings,
+        Settings {
+            image_sources: vec!["/images".to_string()],
+            ..Settings::default()
+        }
     );
 }
 
