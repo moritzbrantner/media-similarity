@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use image_similarity_service::config::parse_extensions;
 use image_similarity_service::domain::models::{FacePointPayload, ImagePayload};
 use image_similarity_service::storage::{MediaVectorStore, ScoredPoint, StoredPoint};
-use image_similarity_service::workers::indexing::backfill::backfill_legacy_source_identity;
+use image_similarity_service::workers::indexer::backfill::backfill_legacy_source_identity;
 use image_similarity_service::workers::watcher::spawn_local_source_watcher;
 
 mod support;

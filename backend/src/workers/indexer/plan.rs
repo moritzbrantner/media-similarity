@@ -1,5 +1,35 @@
+//! Decides which source items are pending, current or stale.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use super::backfill::legacy_media_points_remain;
+use super::changes::LocalIndexChanges;
+use super::ledger::{IndexLedgerSource, IndexLedgerSourceStatus, IndexingLedger};
+use super::profile::indexing_profile;
+use super::records::{
+    committed_records_are_current, indexed_source_records, record_is_current, source_is_current,
+    IndexedSourceRecord,
+};
+use super::ImageIndexer;
+use crate::workers::sources::{build_image_sources, SourceImage, SourceUnavailable};
+
+pub(super) struct SourceIndexPlan {
+    pub(super) source_uris: Vec<String>,
+    pub(super) pending: Vec<PendingSource>,
+    pub(super) already_indexed: usize,
+    pub(super) skipped: usize,
+    pub(super) prune_point_ids: Vec<String>,
+    pub(super) errors: Vec<String>,
+}
+
+pub(super) struct PendingSource {
+    pub(super) source_image: SourceImage,
+    pub(super) indexed_point_ids: Vec<String>,
+}
+
 impl ImageIndexer {
-    async fn plan_sources(&self) -> Result<SourceIndexPlan, String> {
+    pub(super) async fn plan_sources(&self) -> Result<SourceIndexPlan, String> {
         let sources = build_image_sources(&self.settings);
         let source_uris = sources
             .iter()
@@ -8,7 +38,8 @@ impl ImageIndexer {
 
         self.store.ensure_collection().await?;
         let indexing_profile = indexing_profile(&self.settings);
-        let indexed_sources = self.indexed_source_records().await?;
+        let indexed_sources =
+            indexed_source_records(self.store.scroll_media_points().await?, &self.settings);
         let ledger = IndexingLedger::load(&self.settings.indexing_ledger_file);
         let ledger_sources = ledger.active_run.as_ref().map(|run| &run.sources);
 
@@ -86,7 +117,7 @@ impl ImageIndexer {
         })
     }
 
-    async fn plan_changed_local_sources(
+    pub(super) async fn plan_changed_local_sources(
         &self,
         changes: &LocalIndexChanges,
     ) -> Result<SourceIndexPlan, String> {
@@ -165,10 +196,11 @@ impl ImageIndexer {
 
             if !recursive_scopes.is_empty() {
                 let source_uri = source.uri();
-                let records = self.indexed_source_records_from_points(
+                let records = indexed_source_records(
                     self.store
                         .scroll_media_points_by_filter(None, Some(&source_uri), None)
                         .await?,
+                    &self.settings,
                 );
                 indexed_sources.extend(records.into_iter().filter(|(source_item_uri, _)| {
                     recursive_scopes
@@ -191,10 +223,11 @@ impl ImageIndexer {
                 if indexed_sources.contains_key(&source_item_uri) {
                     continue;
                 }
-                let records = self.indexed_source_records_from_points(
+                let records = indexed_source_records(
                     self.store
                         .scroll_media_points_by_filter(None, None, Some(&source_item_uri))
                         .await?,
+                    &self.settings,
                 );
                 if let Some(records) = records.get(&source_item_uri) {
                     indexed_sources.insert(source_item_uri, records.clone());
@@ -258,248 +291,6 @@ impl ImageIndexer {
             errors,
         })
     }
-
-    async fn indexed_source_records(
-        &self,
-    ) -> Result<BTreeMap<String, Vec<IndexedSourceRecord>>, String> {
-        Ok(self.indexed_source_records_from_points(self.store.scroll_media_points().await?))
-    }
-
-    fn indexed_source_records_from_points(
-        &self,
-        points: Vec<crate::storage::StoredPoint>,
-    ) -> BTreeMap<String, Vec<IndexedSourceRecord>> {
-        let mut records = BTreeMap::<String, Vec<IndexedSourceRecord>>::new();
-        for point in points {
-            let Some(payload) = point.payload else {
-                continue;
-            };
-            let Ok(payload) = serde_json::from_value::<ImagePayload>(payload) else {
-                continue;
-            };
-            let Some(source_item_uri) = payload
-                .source_item_uri
-                .clone()
-                .or_else(|| legacy_source_item_uri(&payload))
-            else {
-                continue;
-            };
-            records
-                .entry(source_item_uri)
-                .or_default()
-                .push(IndexedSourceRecord {
-                    point_id: point.id,
-                    size_bytes: payload.size_bytes,
-                    modified_at: payload.modified_at,
-                    indexing_profile: payload.indexing_profile.clone(),
-                    analysis_complete: payload_analysis_complete(&payload, &self.settings),
-                });
-        }
-        records
-    }
-
-    async fn index_one(
-        &self,
-        source_image: &SourceImage,
-        recorder: &mut IndexRunRecorder,
-    ) -> Result<IndexOneOutcome, String> {
-        recorder.check_cancelled()?;
-        let kind = source_file_kind(source_image);
-        if source_image.is_video() {
-            return self.index_video(source_image, recorder).await;
-        }
-        if source_image.is_audio() {
-            return self.index_audio(source_image, recorder).await;
-        }
-        if source_image.is_pdf() {
-            return self.index_pdf(source_image, recorder).await;
-        }
-
-        let (settings, workflow) = self.workflow_settings(kind)?;
-        recorder.current_part("metadata", 0, 7);
-        recorder.check_cancelled()?;
-        let photo_metadata = if workflow.processor_enabled("photo.extract_metadata")
-            && !source_image.is_video()
-            && !source_image.is_audio()
-            && !source_image.is_pdf()
-        {
-            source_image
-                    .with_local_media_path(&settings, |path| match extract_photo_metadata(path) {
-                        Ok(metadata) => Ok(metadata),
-                        Err(error) => {
-                            tracing::warn!(%error, path = %path.display(), "photo metadata extraction failed");
-                            Ok(None)
-                        }
-                    })
-                    .await?
-        } else {
-            None
-        };
-        recorder.check_cancelled()?;
-        recorder.current_part("decode", 1, 7);
-        let media = source_image.load_media(&settings).await?;
-        recorder.check_cancelled()?;
-        recorder.current_part("face_analysis", 2, 7);
-        let media_id = image_id_for_uri(&source_image.id_base);
-        let face_analysis = analyze_faces_for_media_cancellable(
-            &settings,
-            self.store.as_ref(),
-            &media,
-            &media_id,
-            Some(source_image.source_uri.clone()),
-            Some(source_image.item_uri.clone()),
-            || recorder.is_cancelled(),
-        )
-        .await?;
-        recorder.check_cancelled()?;
-        recorder.current_part("ocr", 3, 7);
-        let ocr_analysis = extract_media_ocr(&media, &settings).unwrap_or_else(|error| {
-            tracing::warn!(%error, "OCR extraction failed");
-            Default::default()
-        });
-        recorder.check_cancelled()?;
-        recorder.current_part("payload", 4, 7);
-        let payload = self.build_payload(
-            source_image,
-            &media,
-            &settings,
-            PayloadBuildOptions::new(&face_analysis)
-                .with_photo_metadata(photo_metadata)
-                .with_ocr(ocr_analysis)
-                .with_animated_thumbnail(workflow.processor_enabled("thumbnail.ensure_animated")),
-        )?;
-        recorder.current_part("embedding", 5, 7);
-        let vector = embed_media_with_cancel(
-            self.embedder.clone(),
-            media.sampled_frames.clone(),
-            settings.gif_motion_weight,
-            recorder,
-        )
-        .await?;
-        recorder.check_cancelled()?;
-        recorder.current_part("qdrant", 6, 7);
-        await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
-        recorder.committed_point(&payload.id);
-        Ok(IndexOneOutcome::single(payload.id))
-    }
-
-    async fn delete_generated_records(&self, point_ids: &[String]) -> Result<usize, String> {
-        let mut deleted = 0;
-        let mut errors = Vec::new();
-        for point_id in point_ids {
-            let response =
-                delete_indexed_media(&self.settings, self.store.as_ref(), point_id).await;
-            deleted += response.deleted_points;
-            errors.extend(response.errors);
-        }
-        if errors.is_empty() {
-            Ok(deleted)
-        } else {
-            Err(errors.join("; "))
-        }
-    }
-
-    async fn index_video(
-        &self,
-        source_image: &SourceImage,
-        recorder: &mut IndexRunRecorder,
-    ) -> Result<IndexOneOutcome, String> {
-        let (settings, _workflow) = self.workflow_settings(MediaFileKind::Video)?;
-        recorder.check_cancelled()?;
-        let scenes = source_image
-            .with_local_media_path(&settings, |path| {
-                decode_source_video_scenes_cancellable(
-                    path,
-                    &source_image.id_base,
-                    &settings,
-                    || recorder.is_cancelled(),
-                )
-            })
-            .await?;
-        let mut outcome = IndexOneOutcome::default();
-        let total = scenes.len();
-        for (index, scene) in scenes.iter().enumerate() {
-            recorder.current_part("video_scene", index, total);
-            recorder.check_cancelled()?;
-            let id_base = format!("{}#scene={}", source_image.id_base, scene.scene_index + 1);
-            let media_id = image_id_for_uri(&id_base);
-            let face_analysis = analyze_faces_for_media_cancellable(
-                &settings,
-                self.store.as_ref(),
-                &scene.media,
-                &media_id,
-                Some(source_image.source_uri.clone()),
-                Some(source_image.item_uri.clone()),
-                || recorder.is_cancelled(),
-            )
-            .await?;
-            recorder.check_cancelled()?;
-            let payload = self.build_payload(
-                source_image,
-                &scene.media,
-                &settings,
-                PayloadBuildOptions::new(&face_analysis).with_video_scene(scene),
-            )?;
-            let vector = embed_media_with_cancel(
-                self.embedder.clone(),
-                scene.media.sampled_frames.clone(),
-                settings.gif_motion_weight,
-                recorder,
-            )
-            .await?;
-            recorder.check_cancelled()?;
-            let point_id = payload.id.clone();
-            await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
-            recorder.committed_point(&point_id);
-            outcome.insert(point_id);
-        }
-        Ok(outcome)
-    }
-
-    async fn index_audio(
-        &self,
-        source_image: &SourceImage,
-        recorder: &mut IndexRunRecorder,
-    ) -> Result<IndexOneOutcome, String> {
-        let (settings, _workflow) = self.workflow_settings(MediaFileKind::Audio)?;
-        recorder.check_cancelled()?;
-        let segments = source_image
-            .with_local_media_path(&settings, |path| {
-                decode_source_audio_segments_cancellable(
-                    path,
-                    &source_image.id_base,
-                    &settings,
-                    || recorder.is_cancelled(),
-                )
-            })
-            .await?;
-        let mut outcome = IndexOneOutcome::default();
-        let total = segments.len();
-        for (index, segment) in segments.iter().enumerate() {
-            recorder.current_part("audio_segment", index, total);
-            recorder.check_cancelled()?;
-            let face_analysis = FaceAnalysis::default();
-            let payload = self.build_payload(
-                source_image,
-                &segment.media,
-                &settings,
-                PayloadBuildOptions::new(&face_analysis).with_audio_segment(segment),
-            )?;
-            let vector = embed_media_with_cancel(
-                self.embedder.clone(),
-                segment.media.sampled_frames.clone(),
-                settings.gif_motion_weight,
-                recorder,
-            )
-            .await?;
-            recorder.check_cancelled()?;
-            let point_id = payload.id.clone();
-            await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
-            recorder.committed_point(&point_id);
-            outcome.insert(point_id);
-        }
-        Ok(outcome)
-    }
 }
 
 fn normalize_local_change_path(path: &Path) -> PathBuf {
@@ -531,7 +322,7 @@ fn source_current_for_plan(
 }
 
 #[cfg(test)]
-mod indexer_planning_tests {
+mod tests {
     use super::{
         source_current_for_plan, IndexLedgerSource, IndexLedgerSourceStatus, IndexedSourceRecord,
     };

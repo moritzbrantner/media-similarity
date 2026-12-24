@@ -1,5 +1,96 @@
+//! Builds the stored payload of one media point, including its generated thumbnails.
+
+use super::profile::indexing_profile;
+use super::ImageIndexer;
+use crate::config::Settings;
+use crate::domain::models::{
+    GeneratedArtifactPayload, ImagePayload, OcrAnalysis, PhotoMetadataPayload,
+};
+use crate::workers::media::audio::{expose_source_audio, SourceAudioSegment};
+use crate::workers::media::faces::FaceAnalysis;
+use crate::workers::media::hashing::phash_image;
+use crate::workers::media::image_io::{dimensions, image_id_for_uri};
+use crate::workers::media::media::{DecodedMedia, MediaKind};
+use crate::workers::media::ocr::extract_media_ocr;
+use crate::workers::media::thumbnails::{
+    discard_thumbnails, ensure_animated_thumbnail, ensure_thumbnail,
+};
+use crate::workers::media::video::SourceVideoScene;
+use crate::workers::sources::SourceImage;
+
+pub(super) struct PayloadBuildOptions<'a> {
+    video_scene: Option<&'a SourceVideoScene>,
+    audio_segment: Option<&'a SourceAudioSegment>,
+    pdf_context: Option<&'a PdfPayloadContext>,
+    ocr_override: Option<OcrAnalysis>,
+    photo_metadata: Option<PhotoMetadataPayload>,
+    face_analysis: &'a FaceAnalysis,
+    animated_thumbnail_enabled: bool,
+}
+
+impl<'a> PayloadBuildOptions<'a> {
+    pub(super) fn new(face_analysis: &'a FaceAnalysis) -> Self {
+        Self {
+            video_scene: None,
+            audio_segment: None,
+            pdf_context: None,
+            ocr_override: None,
+            photo_metadata: None,
+            face_analysis,
+            animated_thumbnail_enabled: true,
+        }
+    }
+
+    pub(super) fn with_video_scene(mut self, scene: &'a SourceVideoScene) -> Self {
+        self.video_scene = Some(scene);
+        self.ocr_override = Some(scene.ocr.clone());
+        self
+    }
+
+    pub(super) fn with_audio_segment(mut self, segment: &'a SourceAudioSegment) -> Self {
+        self.audio_segment = Some(segment);
+        self
+    }
+
+    pub(super) fn with_pdf_context(mut self, context: &'a PdfPayloadContext) -> Self {
+        self.pdf_context = Some(context);
+        self
+    }
+
+    pub(super) fn with_ocr(mut self, analysis: OcrAnalysis) -> Self {
+        self.ocr_override = Some(analysis);
+        self
+    }
+
+    pub(super) fn with_photo_metadata(
+        mut self,
+        photo_metadata: Option<PhotoMetadataPayload>,
+    ) -> Self {
+        self.photo_metadata = photo_metadata;
+        self
+    }
+
+    pub(super) fn with_animated_thumbnail(mut self, enabled: bool) -> Self {
+        self.animated_thumbnail_enabled = enabled;
+        self
+    }
+}
+
+pub(super) struct PdfPayloadContext {
+    pub(super) id_base: String,
+    pub(super) relative_path: String,
+    pub(super) filename: String,
+    pub(super) path: String,
+    pub(super) full_pdf_url: Option<String>,
+    pub(super) pdf_page_url: Option<String>,
+    pub(super) pdf_document_id: Option<String>,
+    pub(super) pdf_page_index: Option<usize>,
+    pub(super) pdf_page_number: Option<usize>,
+    pub(super) pdf_page_count: Option<usize>,
+}
+
 impl ImageIndexer {
-    fn build_payload(
+    pub(super) fn build_payload(
         &self,
         source_image: &SourceImage,
         media: &DecodedMedia,
@@ -176,4 +267,34 @@ impl ImageIndexer {
             source_uri: Some(source_image.source_uri.clone()),
         })
     }
+}
+
+fn generated_artifacts(
+    thumbnail_url: Option<&str>,
+    animated_thumbnail_url: Option<&str>,
+    full_video_url: Option<&str>,
+    full_audio_url: Option<&str>,
+    full_pdf_url: Option<&str>,
+    pdf_page_url: Option<&str>,
+    scene_clip_url: Option<&str>,
+) -> Vec<GeneratedArtifactPayload> {
+    [
+        ("thumbnail", thumbnail_url),
+        ("animated_thumbnail", animated_thumbnail_url),
+        ("source_video", full_video_url),
+        ("source_audio", full_audio_url),
+        ("source_pdf", full_pdf_url),
+        ("pdf_page", pdf_page_url),
+        ("video_scene", scene_clip_url),
+    ]
+    .into_iter()
+    .filter_map(|(kind, maybe_url)| {
+        let raw = maybe_url?;
+        let url = raw.split_once('#').map_or(raw, |(base, _)| base);
+        (!url.is_empty()).then(|| GeneratedArtifactPayload {
+            kind: kind.to_string(),
+            url: url.to_string(),
+        })
+    })
+    .collect()
 }

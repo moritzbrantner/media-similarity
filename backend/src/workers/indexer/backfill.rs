@@ -6,10 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
+use super::records::legacy_source_item_uri;
 use crate::config::Settings;
 use crate::domain::models::ImagePayload;
 use crate::storage::MediaVectorStore;
-use crate::workers::indexing::planner::legacy_source_item_uri;
 use crate::workers::sources::build_image_sources;
 
 /// Outcome of one backfill pass.

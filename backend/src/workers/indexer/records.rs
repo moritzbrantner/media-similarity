@@ -1,38 +1,125 @@
+//! What the index already holds for a source item and whether it is still current.
+
+use std::collections::BTreeMap;
+
+use crate::config::Settings;
+use crate::domain::models::ImagePayload;
+use crate::storage::StoredPoint;
 use crate::workers::sources::SourceImage;
 
-#[path = "plan_builders.rs"]
-mod plan_builders;
-#[path = "record_match.rs"]
-mod record_match;
-#[path = "results.rs"]
-mod results;
-
-pub use plan_builders::{committed_records_are_current, source_is_current};
-pub use record_match::{record_is_current, source_signature_matches};
-pub use results::legacy_source_item_uri;
-pub use results::payload_analysis_complete;
-
-pub struct SourceIndexPlan {
-    pub source_uris: Vec<String>,
-    pub pending: Vec<PendingSource>,
-    pub already_indexed: usize,
-    pub skipped: usize,
-    pub prune_point_ids: Vec<String>,
-    pub errors: Vec<String>,
-}
-
-pub struct PendingSource {
-    pub source_image: SourceImage,
-    pub indexed_point_ids: Vec<String>,
-}
-
 #[derive(Clone, Debug)]
-pub struct IndexedSourceRecord {
-    pub point_id: String,
-    pub size_bytes: u64,
-    pub modified_at: f64,
-    pub indexing_profile: Option<String>,
-    pub analysis_complete: bool,
+pub(super) struct IndexedSourceRecord {
+    pub(super) point_id: String,
+    pub(super) size_bytes: u64,
+    pub(super) modified_at: f64,
+    pub(super) indexing_profile: Option<String>,
+    pub(super) analysis_complete: bool,
+}
+
+/// Groups stored media points by the source item they came from.
+pub(super) fn indexed_source_records(
+    points: Vec<StoredPoint>,
+    settings: &Settings,
+) -> BTreeMap<String, Vec<IndexedSourceRecord>> {
+    let mut records = BTreeMap::<String, Vec<IndexedSourceRecord>>::new();
+    for point in points {
+        let Some(payload) = point.payload else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_value::<ImagePayload>(payload) else {
+            continue;
+        };
+        let Some(source_item_uri) = payload
+            .source_item_uri
+            .clone()
+            .or_else(|| legacy_source_item_uri(&payload))
+        else {
+            continue;
+        };
+        records
+            .entry(source_item_uri)
+            .or_default()
+            .push(IndexedSourceRecord {
+                point_id: point.id,
+                size_bytes: payload.size_bytes,
+                modified_at: payload.modified_at,
+                indexing_profile: payload.indexing_profile.clone(),
+                analysis_complete: payload_analysis_complete(&payload, settings),
+            });
+    }
+    records
+}
+
+pub(super) fn record_is_current(
+    record: &IndexedSourceRecord,
+    source_image: &SourceImage,
+    indexing_profile: &str,
+) -> bool {
+    record.size_bytes == source_image.size_bytes
+        && (record.modified_at - source_image.modified_at).abs() <= 0.001
+        && record.indexing_profile.as_deref() == Some(indexing_profile)
+        && record.analysis_complete
+}
+
+pub(super) fn source_is_current(
+    indexed_records: &[IndexedSourceRecord],
+    source_image: &SourceImage,
+    indexing_profile: &str,
+) -> bool {
+    indexed_records
+        .iter()
+        .any(|record| record_is_current(record, source_image, indexing_profile))
+}
+
+pub(super) fn committed_records_are_current(
+    indexed_records: &[IndexedSourceRecord],
+    committed_point_ids: &[String],
+    source_image: &SourceImage,
+    indexing_profile: &str,
+) -> bool {
+    !committed_point_ids.is_empty()
+        && committed_point_ids.iter().all(|point_id| {
+            indexed_records.iter().any(|record| {
+                record.point_id == *point_id
+                    && record_is_current(record, source_image, indexing_profile)
+            })
+        })
+}
+
+pub(super) fn legacy_source_item_uri(payload: &ImagePayload) -> Option<String> {
+    payload
+        .source_item_uri
+        .as_deref()
+        .or(Some(payload.path.as_str()))
+        .and_then(|value| {
+            value.split_once('#').map_or_else(
+                || Some(value.to_string()),
+                |(value, _)| Some(value.to_string()),
+            )
+        })
+}
+
+fn payload_analysis_complete(payload: &ImagePayload, settings: &Settings) -> bool {
+    if payload.media_kind == "video_scene"
+        && (payload.scene_index.is_none()
+            || payload.scene_start_seconds.is_none()
+            || payload.scene_end_seconds.is_none())
+    {
+        return false;
+    }
+
+    if settings.audio_transcription_enabled
+        && (payload.media_kind == "audio" || payload.media_kind == "video_scene")
+    {
+        let Some(analysis) = &payload.audio_analysis else {
+            return payload.media_kind == "video_scene";
+        };
+        if analysis.speech_detected && analysis.transcript_text.trim().is_empty() {
+            return false;
+        }
+    }
+
+    true
 }
 
 #[cfg(test)]

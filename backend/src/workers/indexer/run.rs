@@ -1,183 +1,312 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::sync::Arc;
-use std::time::Duration;
+//! Executes an indexing plan: prunes stale points, indexes pending items, reports the outcome.
 
 use jobs_core::{JobContext, JobProgress};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 
-use crate::config::Settings;
-use crate::domain::models::{
-    GeneratedArtifactPayload, ImagePayload, IndexResponse, OcrAnalysis, PhotoMetadataPayload,
-};
-use crate::storage::MediaVectorStore;
+use super::ledger::{IndexLedgerRunStatus, IndexLedgerRunTotals};
+use super::plan::SourceIndexPlan;
+use super::profile::indexing_profile;
+use super::recorder::IndexRunRecorder;
+use super::ImageIndexer;
+use crate::domain::models::IndexResponse;
 use crate::workers::deletion::delete_indexed_media;
-use crate::workers::indexing::planner::{
-    committed_records_are_current, legacy_source_item_uri, payload_analysis_complete,
-    record_is_current, source_is_current, IndexedSourceRecord, PendingSource, SourceIndexPlan,
-};
-use crate::workers::media::audio::{
-    decode_source_audio_segments_cancellable, expose_source_audio, SourceAudioSegment,
-};
-use crate::workers::media::faces::{analyze_faces_for_media_cancellable, FaceAnalysis};
-use crate::workers::media::hashing::phash_image;
-use crate::workers::media::image_io::{dimensions, image_id_for_uri};
-use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
-use crate::workers::media::ocr::extract_media_ocr;
-use crate::workers::media::pdf::{decode_pdf, expose_source_pdf, merge_pdf_text};
-use crate::workers::media::photo_metadata::extract_photo_metadata;
-use crate::workers::media::thumbnails::{
-    discard_thumbnails, ensure_animated_thumbnail, ensure_thumbnail,
-};
-use crate::workers::media::video::{decode_source_video_scenes_cancellable, SourceVideoScene};
-use crate::workers::media::visual_embedding::VisualEmbeddingBackend;
-use crate::workers::sources::{build_image_sources, SourceImage, SourceUnavailable};
-use crate::workers::indexing::backfill::legacy_media_points_remain;
-use crate::workers::workflows::{
-    compile_media_workflow, default_media_workflow_library, load_media_workflow_library,
-    validate_media_workflow_library, CompiledMediaWorkflow, MediaFileKind, WorkflowMode,
-};
-
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LocalIndexChanges {
-    paths: BTreeSet<PathBuf>,
-    recursive_paths: BTreeSet<PathBuf>,
-    full_rescan: bool,
-}
-
-impl LocalIndexChanges {
-    pub(crate) fn record(&mut self, path: PathBuf, recursive: bool) {
-        if recursive {
-            self.recursive_paths.insert(path.clone());
-        }
-        self.paths.insert(path);
-    }
-
-    pub(crate) fn require_full_rescan(&mut self) {
-        self.full_rescan = true;
-    }
-
-    pub(crate) fn paths(&self) -> &BTreeSet<PathBuf> {
-        &self.paths
-    }
-
-    pub(crate) fn is_recursive(&self, path: &Path) -> bool {
-        self.recursive_paths.contains(path)
-    }
-
-    pub(crate) fn full_rescan(&self) -> bool {
-        self.full_rescan
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.paths.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.paths.is_empty() && !self.full_rescan
-    }
-}
-
-#[derive(Clone)]
-pub struct ImageIndexer {
-    settings: Settings,
-    store: Arc<dyn MediaVectorStore>,
-    embedder: Arc<dyn VisualEmbeddingBackend>,
-}
+use crate::workers::sources::build_image_sources;
 
 impl ImageIndexer {
-    fn workflow_settings(
+    pub(super) async fn index_plan(
         &self,
-        kind: MediaFileKind,
-    ) -> Result<(Settings, CompiledMediaWorkflow), String> {
-        let library = load_media_workflow_library(&self.settings.processing_workflows_file)
-            .ok()
-            .filter(|library| validate_media_workflow_library(library).is_empty())
-            .unwrap_or_else(|| default_media_workflow_library(&self.settings));
-        let workflow = compile_media_workflow(kind, WorkflowMode::Index, &library)?;
-        let mut settings = self.settings.clone();
-        workflow.apply_to_settings(&mut settings);
-        Ok((settings, workflow))
-    }
-}
+        plan: Result<SourceIndexPlan, String>,
+        context: Option<&JobContext>,
+    ) -> IndexResponse {
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                return IndexResponse {
+                    indexed: 0,
+                    already_indexed: 0,
+                    skipped: 0,
+                    failed: 1,
+                    pruned: 0,
+                    collection: self.settings.qdrant_collection.clone(),
+                    source_dir: self.settings.source_image_dir.to_string_lossy().to_string(),
+                    sources: build_image_sources(&self.settings)
+                        .iter()
+                        .map(|source| source.uri())
+                        .collect(),
+                    errors: vec![format!("Could not prepare indexing plan: {error}")],
+                };
+            }
+        };
 
-async fn await_with_cancel<T>(
-    future: impl Future<Output = T>,
-    recorder: &IndexRunRecorder,
-) -> Result<T, String> {
-    tokio::pin!(future);
-    loop {
-        tokio::select! {
-            output = &mut future => return Ok(output),
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                if recorder.is_cancelled() {
-                    return Err("job cancelled".to_string());
+        if let Some(context) = context {
+            let _ = context.info(format!(
+                "{} source file(s) already indexed; {} source file(s) need indexing",
+                plan.already_indexed,
+                plan.pending.len()
+            ));
+            let _ = context.metadata("already_indexed", plan.already_indexed.to_string());
+            let _ = context.metadata("needs_indexing", plan.pending.len().to_string());
+        }
+
+        let indexing_profile = indexing_profile(&self.settings);
+        let mut recorder = IndexRunRecorder::start(
+            self.settings.indexing_ledger_file.clone(),
+            context
+                .map(|context| context.id().to_string())
+                .unwrap_or_else(|| format!("index.sync.{}", uuid::Uuid::new_v4())),
+            self.settings.qdrant_collection.clone(),
+            indexing_profile.clone(),
+            IndexLedgerRunTotals {
+                pending: plan.pending.len(),
+                already_indexed: plan.already_indexed,
+                indexed: 0,
+                skipped: plan.skipped,
+                failed: 0,
+                pruned: 0,
+            },
+            context,
+        );
+        recorder.register_pending_sources(
+            plan.pending.iter().map(|pending| &pending.source_image),
+            &indexing_profile,
+        );
+
+        let mut indexed = 0;
+        let mut pruned = 0;
+        let already_indexed = plan.already_indexed;
+        let skipped = plan.skipped;
+        let mut failed = 0;
+        let mut errors = plan.errors;
+        if !plan.prune_point_ids.is_empty() {
+            let prune_count = plan.prune_point_ids.len();
+            if let Some(context) = context {
+                let _ = context.info(format!(
+                    "pruning {prune_count} stale Qdrant record(s) before indexing"
+                ));
+            }
+            match self.delete_generated_records(&plan.prune_point_ids).await {
+                Ok(deleted) => {
+                    pruned += deleted;
+                    if let Some(context) = context {
+                        let _ = context.metadata("pruned", pruned.to_string());
+                    }
+                    recorder.update_totals(indexed, skipped, failed, pruned);
+                }
+                Err(error) => {
+                    failed += 1;
+                    errors.push(format!("Could not prune stale Qdrant records: {error}"));
+                    if let Some(context) = context {
+                        let _ =
+                            context.warn(format!("could not prune stale Qdrant records: {error}"));
+                    }
+                    recorder.update_totals(indexed, skipped, failed, pruned);
                 }
             }
         }
-    }
-}
-
-async fn await_blocking_with_cancel<T>(
-    run: impl FnOnce() -> T + Send + 'static,
-    recorder: &IndexRunRecorder,
-) -> Result<T, String>
-where
-    T: Send + 'static,
-{
-    let (sender, receiver) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let _ = sender.send(run());
-    });
-    loop {
-        match receiver.try_recv() {
-            Ok(output) => return Ok(output),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                return Err("blocking index task ended without a result".to_string());
+        let total = plan.pending.len() as u64;
+        if let Some(context) = context {
+            if let Ok(progress) = index_progress(0, total, "indexing pending sources") {
+                let _ = context.progress(progress);
             }
-            Err(mpsc::TryRecvError::Empty) => {}
         }
-        if recorder.is_cancelled() {
-            return Err("job cancelled".to_string());
+        for (index, pending_source) in plan.pending.iter().enumerate() {
+            let source_image = &pending_source.source_image;
+            if let Some(context) = context {
+                if let Err(error) = recorder.check_cancelled() {
+                    errors.truncate(50);
+                    let _ = context.metadata("indexed", indexed.to_string());
+                    let _ = context.metadata("failed", failed.to_string());
+                    let _ = context.metadata("skipped", skipped.to_string());
+                    let _ = context.metadata("pruned", pruned.to_string());
+                    let _ = context.warn(format!(
+                        "indexing cancelled before {}",
+                        source_image.display_path
+                    ));
+                    recorder.finish(IndexLedgerRunStatus::Cancelled);
+                    return IndexResponse {
+                        indexed,
+                        already_indexed,
+                        skipped,
+                        failed,
+                        pruned,
+                        collection: self.settings.qdrant_collection.clone(),
+                        source_dir: self.settings.source_image_dir.to_string_lossy().to_string(),
+                        sources: plan.source_uris,
+                        errors: {
+                            errors.push(error.to_string());
+                            errors
+                        },
+                    };
+                }
+                let _ = context.info(format!("indexing {}", source_image.display_path));
+            }
+            recorder.source_started(source_image, &indexing_profile, index as u64, total);
+
+            match self.index_one(source_image, &mut recorder).await {
+                Ok(outcome) => {
+                    indexed += outcome.indexed;
+                    let stale_point_ids = pending_source
+                        .indexed_point_ids
+                        .iter()
+                        .filter(|id| !outcome.point_ids.contains(*id))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if !stale_point_ids.is_empty() {
+                        match self.delete_generated_records(&stale_point_ids).await {
+                            Ok(deleted) => {
+                                pruned += deleted;
+                                if let Some(context) = context {
+                                    let _ = context.info(format!(
+                                        "pruned {} stale record(s) for {}",
+                                        stale_point_ids.len(),
+                                        source_image.display_path
+                                    ));
+                                }
+                            }
+                            Err(error) => {
+                                failed += 1;
+                                errors.push(format!(
+                                    "{}: could not prune stale Qdrant records: {error}",
+                                    source_image.display_path
+                                ));
+                                if let Some(context) = context {
+                                    let _ = context.warn(format!(
+                                        "{}: could not prune stale Qdrant records: {error}",
+                                        source_image.display_path
+                                    ));
+                                }
+                                recorder.source_failed(&format!(
+                                    "could not prune stale Qdrant records: {error}"
+                                ));
+                            }
+                        }
+                    }
+                    if failed == 0
+                        || !errors
+                            .last()
+                            .map(|error| error.contains(&source_image.display_path))
+                            .unwrap_or(false)
+                    {
+                        let point_ids = outcome.point_ids.iter().cloned().collect::<Vec<_>>();
+                        recorder.source_completed(&point_ids);
+                    }
+                }
+                Err(error) => {
+                    if context
+                        .map(|context| context.is_cancelled())
+                        .unwrap_or(false)
+                        || error == "job cancelled"
+                    {
+                        errors.truncate(50);
+                        recorder.source_cancelled();
+                        recorder.update_totals(indexed, skipped, failed, pruned);
+                        recorder.finish(IndexLedgerRunStatus::Cancelled);
+                        if let Some(context) = context {
+                            let _ = context.metadata("indexed", indexed.to_string());
+                            let _ = context.metadata("failed", failed.to_string());
+                            let _ = context.metadata("skipped", skipped.to_string());
+                            let _ = context.metadata("pruned", pruned.to_string());
+                            let _ = context.warn(format!(
+                                "indexing cancelled while processing {}",
+                                source_image.display_path
+                            ));
+                        }
+                        return IndexResponse {
+                            indexed,
+                            already_indexed,
+                            skipped,
+                            failed,
+                            pruned,
+                            collection: self.settings.qdrant_collection.clone(),
+                            source_dir: self
+                                .settings
+                                .source_image_dir
+                                .to_string_lossy()
+                                .to_string(),
+                            sources: plan.source_uris,
+                            errors: {
+                                errors.push(error);
+                                errors
+                            },
+                        };
+                    }
+                    failed += 1;
+                    errors.push(format!("{}: {error}", source_image.display_path));
+                    recorder.source_failed(&error);
+                    if let Some(context) = context {
+                        let _ = context.warn(format!("{}: {error}", source_image.display_path));
+                    }
+                }
+            }
+            recorder.update_totals(indexed, skipped, failed, pruned);
+
+            if let Some(context) = context {
+                let completed = index as u64 + 1;
+                if let Ok(progress) = index_progress(
+                    completed,
+                    total,
+                    format!("indexed {completed}/{total} pending source files"),
+                ) {
+                    let _ = context.progress(progress);
+                }
+            }
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        if let Some(context) = context {
+            let _ = context.metadata("indexed", indexed.to_string());
+            let _ = context.metadata("failed", failed.to_string());
+            let _ = context.metadata("already_indexed", already_indexed.to_string());
+            let _ = context.metadata("skipped", skipped.to_string());
+            let _ = context.metadata("pruned", pruned.to_string());
+            let _ = context.info(format!(
+                "indexing complete: {indexed} media item(s), {already_indexed} already indexed, {skipped} skipped, {pruned} pruned, {failed} failed"
+            ));
+        }
+        recorder.finish(if failed > 0 {
+            IndexLedgerRunStatus::Failed
+        } else {
+            IndexLedgerRunStatus::Completed
+        });
+
+        errors.truncate(50);
+        IndexResponse {
+            indexed,
+            already_indexed,
+            skipped,
+            failed,
+            pruned,
+            collection: self.settings.qdrant_collection.clone(),
+            source_dir: self.settings.source_image_dir.to_string_lossy().to_string(),
+            sources: plan.source_uris,
+            errors,
+        }
+    }
+
+    async fn delete_generated_records(&self, point_ids: &[String]) -> Result<usize, String> {
+        let mut deleted = 0;
+        let mut errors = Vec::new();
+        for point_id in point_ids {
+            let response =
+                delete_indexed_media(&self.settings, self.store.as_ref(), point_id).await;
+            deleted += response.deleted_points;
+            errors.extend(response.errors);
+        }
+        if errors.is_empty() {
+            Ok(deleted)
+        } else {
+            Err(errors.join("; "))
+        }
     }
 }
 
-async fn embed_media_with_cancel(
-    embedder: Arc<dyn VisualEmbeddingBackend>,
-    frames: Vec<MediaFrame>,
-    motion_weight: f32,
-    recorder: &IndexRunRecorder,
-) -> Result<Vec<f32>, String> {
-    await_blocking_with_cancel(
-        move || embedder.embed_media(&frames, motion_weight),
-        recorder,
-    )
-    .await?
-}
-
-fn source_file_kind(source_image: &SourceImage) -> MediaFileKind {
-    if source_image.is_video() {
-        return MediaFileKind::Video;
-    }
-    if source_image.is_audio() {
-        return MediaFileKind::Audio;
-    }
-    if source_image.is_pdf() {
-        return MediaFileKind::Pdf;
-    }
-    if source_image
-        .filename
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.eq_ignore_ascii_case("gif"))
-        .unwrap_or(false)
-    {
-        MediaFileKind::AnimatedGif
-    } else {
-        MediaFileKind::StaticImage
-    }
+fn index_progress(
+    completed: u64,
+    total: u64,
+    message: impl Into<String>,
+) -> jobs_core::Result<JobProgress> {
+    let total = (total > 0).then_some(total);
+    let progress = JobProgress::new(completed, total)?
+        .unit("files")?
+        .message(message);
+    progress.validate()?;
+    Ok(progress)
 }

@@ -1,121 +1,11 @@
-struct PayloadBuildOptions<'a> {
-    video_scene: Option<&'a SourceVideoScene>,
-    audio_segment: Option<&'a SourceAudioSegment>,
-    pdf_context: Option<&'a PdfPayloadContext>,
-    ocr_override: Option<OcrAnalysis>,
-    photo_metadata: Option<PhotoMetadataPayload>,
-    face_analysis: &'a FaceAnalysis,
-    animated_thumbnail_enabled: bool,
-}
+//! The indexing profile: a hash of every setting that changes what indexing produces.
 
-impl<'a> PayloadBuildOptions<'a> {
-    fn new(face_analysis: &'a FaceAnalysis) -> Self {
-        Self {
-            video_scene: None,
-            audio_segment: None,
-            pdf_context: None,
-            ocr_override: None,
-            photo_metadata: None,
-            face_analysis,
-            animated_thumbnail_enabled: true,
-        }
-    }
+use serde::Serialize;
+use sha2::{Digest, Sha256};
 
-    fn with_video_scene(mut self, scene: &'a SourceVideoScene) -> Self {
-        self.video_scene = Some(scene);
-        self.ocr_override = Some(scene.ocr.clone());
-        self
-    }
+use crate::config::Settings;
 
-    fn with_audio_segment(mut self, segment: &'a SourceAudioSegment) -> Self {
-        self.audio_segment = Some(segment);
-        self
-    }
-
-    fn with_pdf_context(mut self, context: &'a PdfPayloadContext) -> Self {
-        self.pdf_context = Some(context);
-        self
-    }
-
-    fn with_ocr(mut self, analysis: OcrAnalysis) -> Self {
-        self.ocr_override = Some(analysis);
-        self
-    }
-
-    fn with_photo_metadata(mut self, photo_metadata: Option<PhotoMetadataPayload>) -> Self {
-        self.photo_metadata = photo_metadata;
-        self
-    }
-
-    fn with_animated_thumbnail(mut self, enabled: bool) -> Self {
-        self.animated_thumbnail_enabled = enabled;
-        self
-    }
-}
-
-struct PdfPayloadContext {
-    id_base: String,
-    relative_path: String,
-    filename: String,
-    path: String,
-    full_pdf_url: Option<String>,
-    pdf_page_url: Option<String>,
-    pdf_document_id: Option<String>,
-    pdf_page_index: Option<usize>,
-    pdf_page_number: Option<usize>,
-    pdf_page_count: Option<usize>,
-}
-
-#[derive(Default)]
-struct IndexOneOutcome {
-    indexed: usize,
-    point_ids: BTreeSet<String>,
-}
-
-impl IndexOneOutcome {
-    fn single(point_id: String) -> Self {
-        let mut outcome = Self::default();
-        outcome.insert(point_id);
-        outcome
-    }
-
-    fn insert(&mut self, point_id: String) {
-        self.indexed += 1;
-        self.point_ids.insert(point_id);
-    }
-}
-
-fn generated_artifacts(
-    thumbnail_url: Option<&str>,
-    animated_thumbnail_url: Option<&str>,
-    full_video_url: Option<&str>,
-    full_audio_url: Option<&str>,
-    full_pdf_url: Option<&str>,
-    pdf_page_url: Option<&str>,
-    scene_clip_url: Option<&str>,
-) -> Vec<GeneratedArtifactPayload> {
-    [
-        ("thumbnail", thumbnail_url),
-        ("animated_thumbnail", animated_thumbnail_url),
-        ("source_video", full_video_url),
-        ("source_audio", full_audio_url),
-        ("source_pdf", full_pdf_url),
-        ("pdf_page", pdf_page_url),
-        ("video_scene", scene_clip_url),
-    ]
-    .into_iter()
-    .filter_map(|(kind, maybe_url)| {
-        let raw = maybe_url?;
-        let url = raw.split_once('#').map_or(raw, |(base, _)| base);
-        (!url.is_empty()).then(|| GeneratedArtifactPayload {
-            kind: kind.to_string(),
-            url: url.to_string(),
-        })
-    })
-    .collect()
-}
-
-fn indexing_profile(settings: &Settings) -> String {
+pub(super) fn indexing_profile(settings: &Settings) -> String {
     let profile = IndexingProfile {
         version: 8,
         processing_workflows_hash: settings.processing_workflows_hash.as_deref(),
@@ -204,17 +94,4 @@ struct IndexingProfile<'a> {
     ocr_command: &'a str,
     ocr_language: Option<&'a str>,
     ocr_max_frames: usize,
-}
-
-fn index_progress(
-    completed: u64,
-    total: u64,
-    message: impl Into<String>,
-) -> jobs_core::Result<JobProgress> {
-    let total = (total > 0).then_some(total);
-    let progress = JobProgress::new(completed, total)?
-        .unit("files")?
-        .message(message);
-    progress.validate()?;
-    Ok(progress)
 }

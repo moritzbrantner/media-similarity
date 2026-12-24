@@ -12,8 +12,8 @@ use uuid::Uuid;
 
 use crate::api::{run_watch_index_job, AppState};
 use crate::config::Settings;
+use crate::workers::indexer::backfill::backfill_legacy_source_identity;
 use crate::workers::indexer::LocalIndexChanges;
-use crate::workers::indexing::backfill::backfill_legacy_source_identity;
 use crate::workers::media::video::VIDEO_EXTENSIONS;
 use crate::workers::sources::build_image_sources;
 

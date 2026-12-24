@@ -1,5 +1,17 @@
+use super::cancel::await_with_cancel;
+use super::payload::{PayloadBuildOptions, PdfPayloadContext};
+use super::recorder::IndexRunRecorder;
+use super::{embed_media_with_cancel, ImageIndexer, IndexOneOutcome};
+use crate::domain::models::OcrAnalysis;
+use crate::workers::media::faces::FaceAnalysis;
+use crate::workers::media::image_io::image_id_for_uri;
+use crate::workers::media::ocr::extract_media_ocr;
+use crate::workers::media::pdf::{decode_pdf, expose_source_pdf, merge_pdf_text};
+use crate::workers::sources::SourceImage;
+use crate::workers::workflows::MediaFileKind;
+
 impl ImageIndexer {
-    async fn index_pdf(
+    pub(super) async fn index_pdf(
         &self,
         source_image: &SourceImage,
         recorder: &mut IndexRunRecorder,
