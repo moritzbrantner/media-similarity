@@ -77,10 +77,6 @@ pub trait MediaVectorStore: Send + Sync {
 
     async fn delete_points(&self, ids: &[String]) -> Result<(), String>;
 
-    async fn delete_points_by_ids(&self, ids: &[String]) -> Result<(), String> {
-        self.delete_points(ids).await
-    }
-
     async fn search_visual(&self, vector: Vec<f32>, limit: u32)
         -> Result<Vec<ScoredPoint>, String>;
 

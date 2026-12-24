@@ -91,7 +91,7 @@ async fn delete_matching_media(
     point_ids.sort();
     point_ids.dedup();
 
-    match store.delete_points_by_ids(&point_ids).await {
+    match store.delete_points(&point_ids).await {
         Ok(()) => {
             response.deleted_points = points.len();
             response.deleted_faces = face_points.len();

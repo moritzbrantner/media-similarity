@@ -117,14 +117,8 @@ impl ImageSearchService {
             };
             let image: ImagePayload =
                 serde_json::from_value(payload).map_err(|error| error.to_string())?;
-            if let Some(person_id) = filters.person_id.as_deref() {
-                if !image
-                    .people
-                    .iter()
-                    .any(|person| person.person_id == person_id)
-                {
-                    continue;
-                }
+            if !filters.matches_payload(&image) {
+                continue;
             }
             let ocr_score = if normalized_ocr_query.is_empty() {
                 None
@@ -135,22 +129,22 @@ impl ImageSearchService {
                 }
             };
             let distance = hash_distance(&query_phash, &image.phash)?;
+            let near_duplicate = distance <= self.settings.duplicate_hash_distance;
+            if !filters.matches_near_duplicate(near_duplicate) {
+                continue;
+            }
             let relevance_score = relevance_score(
                 point.score,
                 Some(distance),
                 self.settings.duplicate_hash_distance,
             );
-            if !filters.matches_after_hash(&image, distance, self.settings.duplicate_hash_distance)
-            {
-                continue;
-            }
             results.push(SearchResult {
                 image,
                 vector_score: point.score,
                 relevance_score: Some(relevance_score),
                 hash_distance: Some(distance),
                 ocr_score,
-                near_duplicate: distance <= self.settings.duplicate_hash_distance,
+                near_duplicate,
                 query_scene_index: None,
             });
         }
@@ -291,77 +285,21 @@ impl SearchFilters {
             || self.person_id.is_some()
     }
 
-    pub fn matches_after_hash(
-        &self,
-        image: &ImagePayload,
-        hash_distance: u32,
-        duplicate_hash_distance: u32,
-    ) -> bool {
-        if let Some(near_duplicate) = self.near_duplicate {
-            let is_near_duplicate = hash_distance <= duplicate_hash_distance;
-            match near_duplicate {
-                NearDuplicateFilter::Only if !is_near_duplicate => return false,
-                NearDuplicateFilter::Exclude if is_near_duplicate => return false,
-                _ => {}
-            }
-        }
-        if let Some(orientation) = self.orientation {
-            let image_orientation = image_orientation(image.width, image.height);
-            if image_orientation != orientation {
-                return false;
-            }
-        }
-        if let Some(query) = self.name_query.as_deref() {
-            if !matches_any_text(
-                query,
-                [
-                    image.filename.as_str(),
-                    image.relative_path.as_str(),
-                    image.path.as_str(),
-                    image.source_uri.as_deref().unwrap_or_default(),
-                ],
-            ) {
-                return false;
-            }
-        }
-        if let Some(query) = self.camera_query.as_deref() {
-            let Some(metadata) = &image.photo_metadata else {
-                return false;
-            };
-            if !matches_any_text(
-                query,
-                [
-                    metadata.camera_make.as_deref().unwrap_or_default(),
-                    metadata.camera_model.as_deref().unwrap_or_default(),
-                    metadata.lens_model.as_deref().unwrap_or_default(),
-                ],
-            ) {
-                return false;
-            }
-        }
-        if let Some(query) = self.keyword_query.as_deref() {
-            let metadata_matches = image
-                .photo_metadata
-                .as_ref()
-                .map(|metadata| {
-                    metadata
-                        .keywords
-                        .iter()
-                        .any(|keyword| text_matches(keyword, query))
-                })
-                .unwrap_or(false);
-            let tag_matches = image.tags.iter().any(|tag| text_matches(tag, query));
-            if !metadata_matches && !tag_matches {
-                return false;
-            }
-        }
-        true
+    /// Whether a payload passes when there is no query image, so nothing is a near duplicate.
+    pub fn matches_without_hash(&self, image: &ImagePayload) -> bool {
+        self.matches_near_duplicate(false) && self.matches_payload(image)
     }
 
-    pub fn matches_without_hash(&self, image: &ImagePayload) -> bool {
-        if matches!(self.near_duplicate, Some(NearDuplicateFilter::Only)) {
-            return false;
+    fn matches_near_duplicate(&self, is_near_duplicate: bool) -> bool {
+        match self.near_duplicate {
+            Some(NearDuplicateFilter::Only) => is_near_duplicate,
+            Some(NearDuplicateFilter::Exclude) => !is_near_duplicate,
+            None => true,
         }
+    }
+
+    /// The filters the vector store does not apply, or applies only roughly.
+    fn matches_payload(&self, image: &ImagePayload) -> bool {
         if let Some(orientation) = self.orientation {
             let image_orientation = image_orientation(image.width, image.height);
             if image_orientation != orientation {

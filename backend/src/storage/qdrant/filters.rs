@@ -1,171 +1,172 @@
+//! Qdrant filter conditions and the translation of [`MediaSearchFilter`] into them.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::storage::MediaSearchFilter;
+
+#[derive(Clone, Serialize)]
+pub(super) struct Filter {
+    pub(super) must: Vec<Condition>,
+}
+
+/// A Qdrant filter condition: a field condition, or `is_empty` (the key is missing, null or an
+/// empty array).
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub(super) enum Condition {
+    Field(FieldCondition),
+    IsEmpty { is_empty: PayloadKey },
+    HasId { has_id: Vec<String> },
+}
+
+impl From<FieldCondition> for Condition {
+    fn from(condition: FieldCondition) -> Self {
+        Self::Field(condition)
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct PayloadKey {
+    pub(super) key: String,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct FieldCondition {
+    pub(super) key: String,
+    #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
+    pub(super) condition_match: Option<MatchValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) range: Option<RangeCondition>,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct RangeCondition {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) gte: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) lte: Option<f64>,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct MatchValue {
+    pub(super) value: Value,
+}
+
+pub(super) fn kind_filter(kind: &'static str) -> Filter {
+    Filter {
+        must: vec![field_condition("point_kind", kind).into()],
+    }
+}
+
+pub(super) fn media_search_filter(filter: Option<MediaSearchFilter>) -> Option<Filter> {
+    let mut conditions = vec![field_condition("point_kind", "media")];
+    let Some(filter) = filter else {
+        return Some(Filter {
+            must: conditions.into_iter().map(Condition::from).collect(),
+        });
+    };
+    if let Some(source_type) = filter.source_type {
+        conditions.push(field_condition("source_type", source_type));
+    }
+    if let Some(media_kind) = filter.media_kind {
+        conditions.push(field_condition("media_kind", media_kind));
+    }
+    if let Some(has_gps) = filter.has_gps {
+        conditions.push(bool_field_condition("photo_has_gps", has_gps));
+    }
+    push_range(
+        &mut conditions,
+        "width",
+        filter.min_width.map(f64::from),
+        filter.max_width.map(f64::from),
+    );
+    push_range(
+        &mut conditions,
+        "height",
+        filter.min_height.map(f64::from),
+        filter.max_height.map(f64::from),
+    );
+    push_range(
+        &mut conditions,
+        "size_bytes",
+        filter.min_size_bytes.map(|value| value as f64),
+        filter.max_size_bytes.map(|value| value as f64),
+    );
+    push_range(
+        &mut conditions,
+        "modified_at",
+        filter.modified_from,
+        filter.modified_to,
+    );
+    push_range(
+        &mut conditions,
+        "photo_capture_time_epoch",
+        filter.captured_from,
+        filter.captured_to,
+    );
+    let mut must: Vec<Condition> = conditions.into_iter().map(Condition::from).collect();
+    if let Some(ids) = filter.ids {
+        must.push(Condition::HasId { has_id: ids });
+    }
+    Some(Filter { must })
+}
+
+fn push_range(
+    conditions: &mut Vec<FieldCondition>,
+    key: &'static str,
+    gte: Option<f64>,
+    lte: Option<f64>,
+) {
+    if gte.is_some() || lte.is_some() {
+        conditions.push(range_field_condition(key, gte, lte));
+    }
+}
+
+pub(super) fn is_empty_condition(key: impl Into<String>) -> Condition {
+    Condition::IsEmpty {
+        is_empty: PayloadKey { key: key.into() },
+    }
+}
+
+pub(super) fn field_condition(key: impl Into<String>, value: impl Into<String>) -> FieldCondition {
+    FieldCondition {
+        key: key.into(),
+        condition_match: Some(MatchValue {
+            value: Value::String(value.into()),
+        }),
+        range: None,
+    }
+}
+
+fn bool_field_condition(key: impl Into<String>, value: bool) -> FieldCondition {
+    FieldCondition {
+        key: key.into(),
+        condition_match: Some(MatchValue {
+            value: Value::Bool(value),
+        }),
+        range: None,
+    }
+}
+
+fn range_field_condition(
+    key: impl Into<String>,
+    gte: Option<f64>,
+    lte: Option<f64>,
+) -> FieldCondition {
+    FieldCondition {
+        key: key.into(),
+        condition_match: None,
+        range: Some(RangeCondition { gte, lte }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use reqwest::StatusCode;
     use serde_json::json;
 
-    use super::{
-        is_retryable_status, media_search_filter, payload_index_schema_error, payload_index_type,
-        payload_index_type_matches, qdrant_base_urls, required_payload_indexes, retry_delay_ms,
-        validate_collection_vectors, PayloadFieldSchema,
-    };
+    use super::media_search_filter;
     use crate::storage::MediaSearchFilter;
-
-    #[test]
-    fn qdrant_service_hostname_falls_back_to_host_port() {
-        assert_eq!(
-            qdrant_base_urls("http://qdrant:6333/"),
-            vec!["http://qdrant:6333", "http://127.0.0.1:6333"]
-        );
-    }
-
-    #[test]
-    fn non_compose_qdrant_urls_are_left_alone() {
-        assert_eq!(
-            qdrant_base_urls("http://localhost:6333"),
-            vec!["http://localhost:6333"]
-        );
-        assert_eq!(
-            qdrant_base_urls("http://qdrant.internal:6333"),
-            vec!["http://qdrant.internal:6333"]
-        );
-    }
-
-    #[test]
-    fn matching_collection_schema_is_valid() {
-        let vectors = json!({
-            "visual": { "size": 512, "distance": "Cosine" },
-            "face": { "size": 256, "distance": "Cosine" }
-        });
-
-        assert!(validate_collection_vectors("images", 512, 256, &vectors).is_ok());
-    }
-
-    #[test]
-    fn mismatched_collection_schema_reports_remediation() {
-        let vectors = json!({
-            "visual": { "size": 384, "distance": "Dot" },
-            "face": { "size": 256, "distance": "Cosine" }
-        });
-
-        let error = validate_collection_vectors("images", 512, 256, &vectors).unwrap_err();
-
-        assert!(error.contains("collection `images` is incompatible"));
-        assert!(error.contains("expected named vectors `visual` size 512 and `face` size 256"));
-        assert!(error.contains("found visual vector size 384 with Dot distance"));
-        assert!(error.contains("set QDRANT_COLLECTION to a new empty collection name"));
-    }
-
-    #[test]
-    fn legacy_collection_schema_is_rejected() {
-        let vectors = json!({ "size": 512, "distance": "Cosine" });
-
-        let error = validate_collection_vectors("images", 512, 256, &vectors).unwrap_err();
-
-        assert!(error.contains("uses legacy vector schema"));
-    }
-
-    #[test]
-    fn required_payload_indexes_cover_filter_fields() {
-        let indexes = required_payload_indexes();
-        let fields = indexes
-            .iter()
-            .map(|index| (index.field_name, index.field_schema))
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            fields,
-            vec![
-                ("point_kind", PayloadFieldSchema::Keyword),
-                ("id", PayloadFieldSchema::Keyword),
-                ("source_uri", PayloadFieldSchema::Keyword),
-                ("source_item_uri", PayloadFieldSchema::Keyword),
-                ("source_type", PayloadFieldSchema::Keyword),
-                ("media_kind", PayloadFieldSchema::Keyword),
-                ("photo_has_gps", PayloadFieldSchema::Bool),
-                ("width", PayloadFieldSchema::Integer),
-                ("height", PayloadFieldSchema::Integer),
-                ("size_bytes", PayloadFieldSchema::Integer),
-                ("modified_at", PayloadFieldSchema::Float),
-                ("photo_capture_time_epoch", PayloadFieldSchema::Float),
-            ]
-        );
-    }
-
-    #[test]
-    fn payload_index_schema_accepts_compatible_types() {
-        let schema = json!({
-            "media_kind": { "data_type": "keyword" },
-            "photo_has_gps": { "data_type": "bool" },
-            "width": { "data_type": "integer" },
-            "modified_at": { "data_type": "float" }
-        });
-
-        assert!(payload_index_type_matches(
-            payload_index_type(Some(&schema), "media_kind").unwrap(),
-            PayloadFieldSchema::Keyword
-        ));
-        assert!(payload_index_type_matches(
-            payload_index_type(Some(&schema), "photo_has_gps").unwrap(),
-            PayloadFieldSchema::Bool
-        ));
-        assert!(payload_index_type_matches(
-            payload_index_type(Some(&schema), "width").unwrap(),
-            PayloadFieldSchema::Integer
-        ));
-        assert!(payload_index_type_matches(
-            payload_index_type(Some(&schema), "modified_at").unwrap(),
-            PayloadFieldSchema::Float
-        ));
-    }
-
-    #[test]
-    fn incompatible_payload_index_schema_reports_remediation() {
-        let error = payload_index_schema_error(
-            "images",
-            "modified_at",
-            PayloadFieldSchema::Float,
-            "keyword",
-        );
-
-        assert!(error.contains("payload index `modified_at` is incompatible"));
-        assert!(error.contains("expected float, found keyword"));
-        assert!(error.contains("set QDRANT_COLLECTION to a new empty collection name"));
-    }
-
-    #[test]
-    fn qdrant_retry_classifier_matches_transient_http_statuses() {
-        for status in [
-            StatusCode::REQUEST_TIMEOUT,
-            StatusCode::TOO_MANY_REQUESTS,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            StatusCode::BAD_GATEWAY,
-            StatusCode::SERVICE_UNAVAILABLE,
-            StatusCode::GATEWAY_TIMEOUT,
-        ] {
-            assert!(is_retryable_status(status), "{status} should be retryable");
-        }
-
-        for status in [
-            StatusCode::BAD_REQUEST,
-            StatusCode::UNAUTHORIZED,
-            StatusCode::FORBIDDEN,
-            StatusCode::NOT_FOUND,
-            StatusCode::CONFLICT,
-            StatusCode::UNPROCESSABLE_ENTITY,
-        ] {
-            assert!(
-                !is_retryable_status(status),
-                "{status} should not be retryable"
-            );
-        }
-    }
-
-    #[test]
-    fn retry_backoff_is_exponential_and_capped() {
-        assert_eq!(retry_delay_ms(100, 0), 100);
-        assert_eq!(retry_delay_ms(100, 1), 200);
-        assert_eq!(retry_delay_ms(100, 4), 1_000);
-    }
 
     #[test]
     fn media_search_filter_serializes_exact_and_range_conditions() {

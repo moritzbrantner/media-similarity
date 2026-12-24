@@ -3,7 +3,6 @@ pub mod deletion;
 pub mod duplicates;
 pub mod identities;
 pub mod indexer;
-pub mod indexing;
 pub mod jobs;
 pub mod media;
 pub mod search;

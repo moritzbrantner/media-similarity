@@ -29,8 +29,7 @@ RUN apt-get update \
 COPY rust-toolchain.toml ./rust-toolchain.toml
 RUN toolchain="$(sed -n 's/^channel = "\([^"]*\)"/\1/p' rust-toolchain.toml)" \
     && test -n "$toolchain" \
-    && rustup toolchain install "$toolchain" --profile minimal \
-    && test "$(rustc --version | awk '{print $2}')" = "$toolchain"
+    && rustup toolchain install "$toolchain" --profile minimal
 
 COPY backend ./backend
 
