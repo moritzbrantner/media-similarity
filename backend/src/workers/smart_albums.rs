@@ -272,7 +272,9 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::{create_smart_album, delete_smart_album, list_smart_albums, update_smart_album};
-    use crate::domain::smart_albums::{EditableSmartAlbum, SmartAlbumCriteria};
+    use crate::domain::smart_albums::{
+        DuplicateStatusFilter, EditableSmartAlbum, SmartAlbumCriteria,
+    };
 
     #[test]
     fn missing_file_loads_empty_album_list() {
