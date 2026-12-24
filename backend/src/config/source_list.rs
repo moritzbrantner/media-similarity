@@ -1,23 +1,10 @@
-pub fn parse_extensions(value: &str) -> Result<BTreeSet<String>, String> {
-    let extensions = value
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let lower = part.to_ascii_lowercase();
-            if lower.starts_with('.') {
-                lower
-            } else {
-                format!(".{lower}")
-            }
-        })
-        .collect::<BTreeSet<_>>();
-    if extensions.is_empty() {
-        Err("At least one image extension is required".to_string())
-    } else {
-        Ok(extensions)
-    }
-}
+//! Source lists as written in `IMAGE_SOURCES` and the media sources file.
+
+use std::env;
+use std::fs;
+use std::path::Path;
+
+use super::vars::optional_string_var;
 
 pub fn parse_image_sources(value: &str) -> Result<Vec<String>, String> {
     let stripped = value.trim();
@@ -56,7 +43,7 @@ pub fn parse_media_sources_file(value: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn read_media_sources_files(
+pub(super) fn read_media_sources_files(
     target_path: &Path,
     seed_path: Option<&Path>,
     target_required: bool,
@@ -170,64 +157,4 @@ fn expand_env_vars(value: &str) -> String {
 
 fn home_dir() -> Option<String> {
     optional_string_var("HOME")
-}
-
-fn string_var(name: &str, default: String) -> String {
-    optional_string_var(name).unwrap_or(default)
-}
-
-fn optional_string_var(name: &str) -> Option<String> {
-    env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn path_var(name: &str, default: PathBuf) -> PathBuf {
-    optional_string_var(name)
-        .map(PathBuf::from)
-        .unwrap_or(default)
-}
-
-fn bool_var(name: &str, default: bool) -> bool {
-    optional_string_var(name)
-        .map(|value| {
-            matches!(
-                value.to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(default)
-}
-
-fn bounded_u32_var(name: &str, default: u32, min: u32, max: u32) -> Result<u32, String> {
-    match optional_string_var(name) {
-        Some(value) => {
-            let parsed = value
-                .parse::<u32>()
-                .map_err(|_| format!("{name} must be an integer"))?;
-            if parsed < min || parsed > max {
-                Err(format!("{name} must be between {min} and {max}"))
-            } else {
-                Ok(parsed)
-            }
-        }
-        None => Ok(default),
-    }
-}
-
-fn bounded_u64_var(name: &str, default: u64, min: u64, max: u64) -> Result<u64, String> {
-    match optional_string_var(name) {
-        Some(value) => {
-            let parsed = value
-                .parse::<u64>()
-                .map_err(|_| format!("{name} must be an integer"))?;
-            if parsed < min || parsed > max {
-                Err(format!("{name} must be between {min} and {max}"))
-            } else {
-                Ok(parsed)
-            }
-        }
-        None => Ok(default),
-    }
 }
