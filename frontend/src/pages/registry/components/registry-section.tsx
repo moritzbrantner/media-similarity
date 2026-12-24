@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { IdentityKind } from "../../../types";
-import { RegistryIdentity, RegistryEntry, RegistryEntryCard } from "../inverse-index-page";
+import type { RegistryEntry, RegistryIdentity } from "../registry-entry";
+import { RegistryEntryCard } from "./registry-entry-card";
 
 export function RegistrySection({
   emptyText,

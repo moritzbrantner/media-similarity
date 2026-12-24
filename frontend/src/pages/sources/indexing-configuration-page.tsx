@@ -13,39 +13,8 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { IndexResultMessage, Message } from "../../components/status-message";
+import { Metric } from "./components/source-config/metric";
 import type { IndexResponse, SourceConfigResponse, SourceIndexingConfig } from "../../types";
-
-export function completeIndexingConfig(indexing: SourceIndexingConfig): SourceIndexingConfig {
-  return {
-    ...indexing,
-    audio_extensions: indexing.audio_extensions ?? [".mp3", ".wav"],
-    audio_transcription_enabled: indexing.audio_transcription_enabled ?? false,
-    collection: indexing.collection ?? "",
-    face_analysis_enabled: indexing.face_analysis_enabled ?? false,
-    face_cluster_threshold: indexing.face_cluster_threshold ?? 0.38,
-    face_detection_min_confidence: indexing.face_detection_min_confidence ?? 0.75,
-    face_max_frames_per_media: indexing.face_max_frames_per_media ?? 8,
-    face_min_cluster_images: indexing.face_min_cluster_images ?? 2,
-    gif_default_frame_delay_ms: indexing.gif_default_frame_delay_ms ?? 100,
-    gif_max_decode_frames: indexing.gif_max_decode_frames ?? 512,
-    gif_motion_weight: indexing.gif_motion_weight ?? 0.2,
-    gif_preview_frames: indexing.gif_preview_frames ?? 16,
-    gif_sample_frames: indexing.gif_sample_frames ?? 16,
-    image_extensions: indexing.image_extensions ?? [".jpg", ".jpeg", ".png", ".gif"],
-    ocr_enabled: indexing.ocr_enabled ?? false,
-    ocr_max_frames: indexing.ocr_max_frames ?? 4,
-    pdf_extensions: indexing.pdf_extensions ?? [".pdf"],
-    pdf_max_pages: indexing.pdf_max_pages ?? 100,
-    pdf_render_dpi: indexing.pdf_render_dpi ?? 144,
-    pdf_summary_pages: indexing.pdf_summary_pages ?? 8,
-    video_extensions: indexing.video_extensions ?? [".mp4", ".mov"],
-    video_frame_stride: indexing.video_frame_stride ?? 30,
-    video_max_frames: indexing.video_max_frames ?? null,
-    visual_embedding_enabled: indexing.visual_embedding_enabled ?? false,
-    visual_embedding_model: indexing.visual_embedding_model ?? "",
-    visual_embedding_vector_size: indexing.visual_embedding_vector_size ?? 0,
-  };
-}
 
 function splitExtensionDraft(value: string) {
   return value
@@ -102,7 +71,7 @@ export function IndexingConfigurationPage({
     if (!config) {
       return;
     }
-    setDraft(completeIndexingConfig(config.indexing));
+    setDraft(config.indexing);
   }, [config]);
   // oxlint-enable react/set-state-in-effect
 
@@ -561,15 +530,6 @@ function OptionalNumberField({
         type="number"
         value={value ?? ""}
       />
-    </div>
-  );
-}
-
-function Metric({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="text-neutral-600">{label}</dt>
-      <dd className="min-w-0 truncate font-medium text-neutral-900">{value}</dd>
     </div>
   );
 }

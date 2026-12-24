@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { smartAlbumDraftFromSearch } from "../../pages/albums/smart-albums-page";
+import { smartAlbumDraftFromSearch } from "../../pages/albums/album-draft";
 import type { EditableSmartAlbum } from "../../types";
 import type { MetadataFilters, ResultSortMode } from "../../search/types";
 

@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   SearchHistoryItem,
@@ -9,7 +9,6 @@ import type {
 } from "../../search/types";
 import { createQueryPreview } from "../../search/preview";
 import {
-  applyIdentityMutationToHistory,
   removeResultFromFaceResponse,
   removeResultFromResponse,
   updateMediaInFaceResponse,
@@ -26,20 +25,10 @@ import {
   SEARCH_HISTORY_QUERY_KEY,
 } from "../../search/defaults";
 import { sortResults } from "../../search/sorting";
-import {
-  searchMedia,
-  searchFaceMedia,
-  deleteIndexedMedia,
-  updateIndexedMediaTags,
-} from "../../api";
+import { searchMedia, deleteIndexedMedia, updateIndexedMediaTags } from "../../api";
 import { isAudioFile, isPdfFile } from "../../lib/media";
-import type { FaceSearchResponse, IdentityMutationResponse, SearchResult } from "../../types";
-
-type FaceSearchVariables = {
-  filters: MetadataFilters;
-  queryFile: File;
-  resultLimit: number;
-};
+import type { SearchResult } from "../../types";
+import { useFaceSearch } from "./useFaceSearch";
 
 export function useSearchController() {
   const queryClient = useQueryClient();
@@ -48,13 +37,6 @@ export function useSearchController() {
   const [limit, setLimit] = useState(DEFAULT_LIMIT);
   const [metadataFilters, setMetadataFilters] = useState<MetadataFilters>(DEFAULT_METADATA_FILTERS);
   const [ocrTextQuery, setOcrTextQuery] = useState("");
-  const activeFaceQuery = useRef<FaceSearchVariables | null>(null);
-  const currentFaceSnapshot = useRef<{
-    source: FaceSearchResponse;
-    response: FaceSearchResponse;
-  } | null>(null);
-  const faceRefreshPending = useRef(false);
-  const faceQueryGeneration = useRef(0);
   const [searchMode, setSearchMode] = useState<SearchMode>("media");
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [resultSortMode, setResultSortMode] = useState<ResultSortMode>(DEFAULT_RESULT_SORT);
@@ -93,39 +75,8 @@ export function useSearchController() {
     },
   });
 
-  const faceSearchMutation = useMutation({
-    mutationFn: ({ filters, queryFile, resultLimit }: FaceSearchVariables) =>
-      searchFaceMedia(queryFile, resultLimit, filters),
-  });
-  // Face results are not stored in search history, so delete/tag edits are layered
-  // over the current face search response until the next face search replaces it.
-  const [faceEdits, setFaceEdits] = useState<{
-    source: FaceSearchResponse;
-    response: FaceSearchResponse;
-  } | null>(null);
-  const faceSearchData = faceSearchMutation.data;
-  const faceResponse =
-    faceSearchData && faceEdits?.source === faceSearchData
-      ? faceEdits.response
-      : (faceSearchData ?? faceEdits?.response ?? null);
-
-  useEffect(() => {
-    currentFaceSnapshot.current = faceResponse
-      ? {
-          source: faceSearchData ?? faceEdits?.source ?? faceResponse,
-          response: faceResponse,
-        }
-      : null;
-  }, [faceResponse, faceSearchData, faceEdits?.source]);
-
+  const faceSearch = useFaceSearch();
   const [deleteWarning, setDeleteWarning] = useState<Error | null>(null);
-  // Clear only after the observer response has committed, so callbacks in the same
-  // settlement batch still refresh after tag writes against the previous source.
-  useEffect(() => {
-    if (!faceSearchMutation.isPending) {
-      faceRefreshPending.current = false;
-    }
-  }, [faceSearchMutation.data, faceSearchMutation.isPending]);
   const deleteMediaMutation = useMutation({
     mutationFn: async (id: string) => {
       const response = await deleteIndexedMedia(id);
@@ -136,20 +87,20 @@ export function useSearchController() {
     },
     onMutate: () => {
       setDeleteWarning(null);
-      return { faceGeneration: faceQueryGeneration.current };
+      return { faceQuery: faceSearch.currentQuery() };
     },
     onSuccess: (result, id, context) => {
       removeMediaFromSearchHistory(id);
-      updateFaceResponse((response) => removeResultFromFaceResponse(response, id));
-      if (context?.faceGeneration === faceQueryGeneration.current) {
+      faceSearch.update((response) => removeResultFromFaceResponse(response, id));
+      if (context?.faceQuery === faceSearch.currentQuery()) {
         setDeleteWarning(result.errors.length > 0 ? new Error(result.errors.join("; ")) : null);
         // Person scores are aggregated server-side from individual faces.
-        if (faceSearchMutation.variables && faceResponse) {
-          refreshFaceResults();
+        if (faceSearch.hasResults) {
+          faceSearch.refresh();
         }
       } else {
         // The write is global; reconcile the current query without restoring the old one.
-        refreshFaceResults();
+        faceSearch.refresh();
       }
       // oxlint-disable typescript/no-floating-promises -- Preserve the existing detached cache refreshes after a successful mutation.
       queryClient.invalidateQueries({ queryKey: ["health"] });
@@ -160,18 +111,18 @@ export function useSearchController() {
 
   const updateMediaTagsMutation = useMutation({
     mutationFn: updateIndexedMediaTags,
-    onMutate: () => ({ faceGeneration: faceQueryGeneration.current }),
+    onMutate: () => ({ faceQuery: faceSearch.currentQuery() }),
     onSuccess: (media, _variables, context) => {
       updateMediaInSearchHistory(media);
-      updateFaceResponse((response) => updateMediaInFaceResponse(response, media));
-      if (context?.faceGeneration === faceQueryGeneration.current) {
+      faceSearch.update((response) => updateMediaInFaceResponse(response, media));
+      if (context?.faceQuery === faceSearch.currentQuery()) {
         // A pending refresh may have read the index before this tag write completed.
-        if (faceRefreshPending.current && faceSearchMutation.variables && faceResponse) {
-          refreshFaceResults();
+        if (faceSearch.refreshing() && faceSearch.hasResults) {
+          faceSearch.refresh();
         }
       } else {
         // The write is global; reconcile the current query without restoring the old one.
-        refreshFaceResults();
+        faceSearch.refresh();
       }
       // oxlint-disable-next-line typescript/no-floating-promises -- Preserve the existing detached cache refresh after a successful mutation.
       queryClient.invalidateQueries({ queryKey: ["inverse-index"] });
@@ -230,11 +181,7 @@ export function useSearchController() {
       }
       setActiveSearchId(null);
       searchMutation.reset();
-      faceRefreshPending.current = false;
-      setFaceEdits(null);
-      const variables = { filters: metadataFilters, queryFile: file, resultLimit: limit };
-      activeFaceQuery.current = variables;
-      faceSearchMutation.mutate(variables);
+      faceSearch.search({ filters: metadataFilters, queryFile: file, resultLimit: limit });
       return;
     }
 
@@ -243,9 +190,7 @@ export function useSearchController() {
     }
 
     setActiveSearchId(null);
-    faceRefreshPending.current = false;
-    setFaceEdits(null);
-    faceSearchMutation.reset();
+    faceSearch.clear();
     let queryImageUrl: string | null = null;
     if (file) {
       queryImageUrl =
@@ -270,9 +215,7 @@ export function useSearchController() {
     setActiveSearchId(null);
     setSelectedQuerySceneIndex(null);
     searchMutation.reset();
-    faceRefreshPending.current = false;
-    setFaceEdits(null);
-    faceSearchMutation.reset();
+    faceSearch.clear();
   }
 
   function handleLimitChange(value: string) {
@@ -300,13 +243,7 @@ export function useSearchController() {
     setResultSortMode(item.sortMode);
     setSelectedQuerySceneIndex(item.response.scenes[0]?.scene_index ?? null);
     searchMutation.reset();
-    faceRefreshPending.current = false;
-    setFaceEdits(null);
-    faceSearchMutation.reset();
-  }
-
-  function applyIdentityMutationToSearchHistory(mutation: IdentityMutationResponse) {
-    updateSearchHistory((history) => applyIdentityMutationToHistory(history, mutation));
+    faceSearch.clear();
   }
 
   function updateSearchHistory(updater: (history: SearchHistoryItem[]) => SearchHistoryItem[]) {
@@ -325,33 +262,10 @@ export function useSearchController() {
     );
   }
 
-  function refreshFaceResults() {
-    const variables = activeFaceQuery.current;
-    if (!variables) {
-      return;
-    }
-    updateFaceResponse((response) => response);
-    faceRefreshPending.current = true;
-    faceSearchMutation.mutate(variables);
-  }
-
   function resetDeletionFeedback() {
-    faceQueryGeneration.current += 1;
-    activeFaceQuery.current = null;
-    currentFaceSnapshot.current = null;
+    faceSearch.leaveQuery();
     deleteMediaMutation.reset();
     setDeleteWarning(null);
-  }
-
-  function updateFaceResponse(updater: (response: FaceSearchResponse) => FaceSearchResponse) {
-    const snapshot = currentFaceSnapshot.current;
-    if (!snapshot) {
-      return;
-    }
-    setFaceEdits((current) => ({
-      source: snapshot.source,
-      response: updater(current?.source === snapshot.source ? current.response : snapshot.response),
-    }));
   }
 
   function removeMediaFromSearchHistory(id: string) {
@@ -392,40 +306,26 @@ export function useSearchController() {
     previewIsPdf,
     previewIsText,
     previewIsVideo,
-    queryClient,
     resultSortMode,
     results,
-    faceResponse,
+    faceResponse: faceSearch.response,
     searchError:
-      deleteMediaMutation.error ??
-      deleteWarning ??
-      faceSearchMutation.error ??
-      searchMutation.error,
+      deleteMediaMutation.error ?? deleteWarning ?? faceSearch.error ?? searchMutation.error,
     searchHistory,
-    searchHistoryQuery,
-    searchMutation,
     searchMode,
     searchPending:
-      searchMutation.isPending || (faceSearchMutation.isPending && faceResponse === null),
+      searchMutation.isPending || (faceSearch.isPending && faceSearch.response === null),
     selectedQuerySceneIndex,
     setSelectedQuerySceneIndex,
     setOcrTextQuery,
-    setResultSortMode,
     setSearchMode: (mode: SearchMode) => {
       if (mode === searchMode) {
         return;
       }
       resetDeletionFeedback();
-      faceRefreshPending.current = false;
-      setFaceEdits(null);
-      faceSearchMutation.reset();
+      faceSearch.clear();
       setSearchMode(mode);
     },
-    setLimit,
-    setMetadataFilters,
-    setActiveSearchId,
-    setFile,
-    setSelectedQuerySceneIndexState: setSelectedQuerySceneIndex,
     showMetadataFilters,
     sourceTypeOptions,
     updateMediaTagsMutation,
@@ -435,7 +335,6 @@ export function useSearchController() {
     deletePendingId: deleteMediaMutation.isPending
       ? (deleteMediaMutation.variables as string | undefined)
       : undefined,
-    applyIdentityMutationToSearchHistory,
   };
 }
 
