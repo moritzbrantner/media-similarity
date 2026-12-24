@@ -2,9 +2,9 @@
 
 Native Rust image similarity search service with a React UI and Qdrant vector storage.
 
-The service indexes configured media folders, generates thumbnails and perceptual hashes, then lets you upload a query image, video, audio file, or PDF through the web UI or HTTP API to find visually similar media and near duplicates. Animated GIFs are supported with sampled frame and motion-aware vector search. Uploaded videos are detected and split into scenes with the sibling Rust `video-analysis` crates, then each scene is searched independently. Audio files are rendered to spectrogram images for indexing and search. PDFs are rendered page-by-page and indexed both as page records and whole-document summary records.
+The service indexes configured media folders, generates thumbnails and perceptual hashes, then lets you upload a query image, video, audio file, or PDF through the web UI or HTTP API to find visually similar media and near duplicates. Animated GIFs are supported with sampled frame and motion-aware vector search. Uploaded videos are detected and split into scenes with the `moenarch-video-analysis-*` crates, then each scene is searched independently. Audio files are rendered to spectrogram images for indexing and search. PDFs are rendered page-by-page and indexed both as page records and whole-document summary records.
 
-The repository is organized as a Rust-only backend plus a conventional React/Vite/Bun/Tailwind frontend. Python support and PyO3 extension packaging have been removed. Worker boundaries are Rust modules inside the single backend process.
+The backend is one Rust process; its workers are modules, not separate services. The frontend is a React, Vite and Tailwind app built with Bun.
 
 ## Features
 
@@ -12,7 +12,7 @@ The repository is organized as a Rust-only backend plus a conventional React/Vit
 - Rust worker modules for indexing, source loading, media decoding/analysis, OCR, face/voice handling, thumbnails, and embeddings.
 - Local folder indexing with deterministic media IDs.
 - Qdrant REST integration for vector upsert and search.
-- Model status and download jobs for visual, face, and audio transcription model roles through the sibling Rust model crates.
+- Model status and download jobs for visual, face, and audio transcription model roles.
 - Explicit index deletion APIs for removing indexed records and generated thumbnails/uploads without deleting original source files.
 - Persistent smart albums for browsing indexed media by saved metadata, OCR/transcript, identity, and corpus duplicate criteria without uploading a query file.
 - Native image loading for JPEG, PNG, GIF, WebP, BMP, and TIFF.
@@ -320,19 +320,28 @@ Video query search and source video indexing use the Rust scene detection crates
 
 Audio query search and source audio indexing use FFmpeg to render deterministic spectrogram images, then reuse the same thumbnail, pHash, and vector search pipeline as image media. Audio duration metadata is read with `ffprobe`. Speech activity uses a deterministic RMS voice-activity detector, tempo uses onset detection plus BPM estimation over mono 16 kHz PCM extracted with FFmpeg, and audio bit boundaries are guessed from speech spans, speaker labels, onsets, and maximum bit duration. Recognized voices are stored in a persistent spectral speaker registry; this is a deterministic baseline suitable for matching recurring voices, not a biometric identity guarantee.
 
-Audio transcript fields are retained in the API shape, but native whisper.cpp transcription is disabled by default and not bundled into the repository-local text compatibility layer.
+Speech in audio and video is transcribed with a managed Whisper bundle when `AUDIO_TRANSCRIPTION_ENABLED` is on. Without it, the transcript fields stay empty.
 
 PDF query search and source PDF indexing use Poppler commands. Each source PDF creates one `pdf_document` summary record plus one `pdf_page` record for each rendered page up to `PDF_MAX_PAGES`. PDF text search combines embedded text from `pdftotext` with OCR over rendered pages. The rendered page images reuse the same thumbnail, pHash, and vector search pipeline as other visual media.
 
 ## Configuration
 
-Set these values in `.env`:
+Copy `.env.example` to `.env` and change what you need. Docker Compose, `bun dev` and a direct run
+all read it, and Compose forwards every setting to the API container. Switches accept `true`/`false`,
+`yes`/`no`, `on`/`off` or `1`/`0`. An empty value means the default. The service refuses to start on a
+value it cannot read and names the variable.
+
+Paths under `/app/data` and `/app/config` are the ones inside the container. A direct run uses `data/`
+and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `HOST_PICTURES_DIR` | `${HOME}/Pictures` | Host pictures folder mounted into the app container. |
 | `HOST_VIDEO_DIR` | `${HOME}/Videos` | Host video folder mounted into the app container. |
 | `HOST_AUDIO_DIR` | `${HOME}/Music` | Host audio folder mounted into the app container. |
+| `APP_DATA_DIR` | `./.dev-data/app` | Host folder for the service's own data. |
+| `QDRANT_DATA_DIR`, `QDRANT_SNAPSHOTS_DIR` | `./.dev-data/qdrant`, `./.dev-data/qdrant-snapshots` | Host folders for Qdrant's data and snapshots. |
+| `HOST_UID`, `HOST_GID` | `1000` | User and group the containers run as. `bun run service:up` passes yours. |
 | `MEDIA_SOURCES_FILE` | `/app/data/media-sources.txt` | Writable source list file read by the Rust service when `IMAGE_SOURCES` is empty. In Docker this persists UI edits in the app data volume. |
 | `MEDIA_SOURCES_SEED_FILE` | `/app/config/media-sources.txt` | Optional read-only seed source list used when `MEDIA_SOURCES_FILE` does not exist. |
 | `SOURCE_IMAGE_DIR` | `/images` | Legacy fallback path scanned only when `IMAGE_SOURCES` is empty and no media sources file is available. |
@@ -349,28 +358,53 @@ Set these values in `.env`:
 | `S3_SECRET_ACCESS_KEY` | empty | Optional secret key for `s3://` sources. |
 | `S3_REGION` | `us-east-1` | Region for `s3://` sources. |
 | `S3_ALLOW_HTTP` | `false` | Allow HTTP custom S3 endpoints. |
-| `QDRANT_URL` | `http://qdrant:6333` | Qdrant URL from inside the app container. |
+| `QDRANT_URL` | `http://qdrant:6333` | Qdrant URL, `http` or `https`. `bun dev` uses `http://127.0.0.1:6333`. |
 | `QDRANT_COLLECTION` | `image_similarity` | Qdrant collection name. |
 | `QDRANT_REQUEST_TIMEOUT_MS` | `30000` | Total timeout for each Qdrant HTTP request. |
 | `QDRANT_CONNECT_TIMEOUT_MS` | `2000` | Timeout for establishing a Qdrant HTTP connection. |
 | `QDRANT_RETRY_ATTEMPTS` | `2` | Additional retry attempts for transient Qdrant HTTP failures. |
 | `QDRANT_RETRY_BACKOFF_MS` | `100` | Initial retry backoff for transient Qdrant HTTP failures. |
+| `METADATA_FILTER_PROVIDER` | `existing` | `search-engine` narrows metadata filters through a local index before Qdrant. |
+| `METADATA_INDEX_DIR` | `/app/data/metadata-index` | Directory of that index. |
 | `API_PORT` | `8000` | Host port for the Docker Compose Rust API service. |
 | `WEB_PORT` | `5173` | Host port for the Docker Compose static web UI service. Use a different value if Vite is already using 5173. |
-| `BIND_ADDR` | `127.0.0.1:8000` | Bind address for direct non-Docker backend runs. Keep the default for local-only use. |
-| `CONTAINER_BIND_ADDR` | `0.0.0.0:8000` | Bind address used inside Docker Compose so the localhost-only host port mapping can reach the app container. |
-| `FRONTEND_SERVING_ENABLED` | `true` | Enables the Rust backend's checked-in static frontend serving for direct backend runs. Docker Compose disables this for the split API/web service stack. |
-| `VECTOR_SIZE` | `512` | Qdrant vector size for the Rust embedder. |
-| `CLIP_MODEL_NAME` | `sentence-transformers/clip-ViT-B-32` | Kept for configuration compatibility; native Rust inference is not CLIP-equivalent yet. |
+| `BIND_ADDR` | `127.0.0.1:8000` | IP address and port for direct non-Docker backend runs. Keep the default for local-only use. |
+| `CONTAINER_BIND_ADDR` | `0.0.0.0:8000` | Address used inside the API container. The port mapping and the web proxy expect port 8000. |
+| `FRONTEND_SERVING_ENABLED` | `true` | Serve the built frontend from the backend in direct runs. Docker Compose always turns this off because the web container serves it. |
+| `FRONTEND_DIST_DIR` | `frontend/dist` | Directory of the built frontend. |
+| `VECTOR_SIZE` | `512` | Older setting without effect on vectors; a change reindexes everything. |
+| `CLIP_MODEL_NAME` | `sentence-transformers/clip-ViT-B-32` | Model name reported for the visual embedding. The model itself comes from the managed bundle. |
+| `VISUAL_EMBEDDING_ENABLED` | `true` | Use the CLIP model. Otherwise search works on plain colour vectors. |
+| `VISUAL_EMBEDDING_BACKEND` | `onnx` | Any other value also selects colour vectors. |
+| `VISUAL_EMBEDDING_MODEL_PATH`, `VISUAL_EMBEDDING_PREPROCESSOR_PATH` | `data/models/visual/…` | Model files used when no managed bundle is downloaded. |
+| `VISUAL_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `visual` vector in Qdrant; must match the model. |
+| `VISUAL_EMBEDDING_BATCH_SIZE` | `8` | No effect on inference; a change reindexes everything. |
+| `FACE_ANALYSIS_ENABLED` | `true` | Detect faces and group them into people. |
+| `FACE_DETECTION_MODEL_PATH`, `FACE_EMBEDDING_MODEL_PATH` | `data/models/faces/…` | Model files used when no managed bundle is downloaded. |
+| `FACE_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `face` vector in Qdrant; must match the model. |
+| `FACE_DETECTION_MIN_CONFIDENCE` | `0.75` | Detections below this confidence are dropped. |
+| `FACE_CLUSTER_THRESHOLD` | `0.38` | Largest cosine distance at which two faces count as the same person. |
+| `FACE_MIN_CLUSTER_IMAGES` | `2` | Stored and shown in the UI, without effect on grouping; a change reindexes everything. |
+| `FACE_MAX_FRAMES_PER_MEDIA` | `8` | Frames per media item that are searched for faces. |
+| `OCR_ENABLED` | `true` | Read text in images, video frames and PDF pages. |
+| `OCR_COMMAND` | `tesseract` | Tesseract executable. |
+| `OCR_LANGUAGE` | `eng` | Tesseract language, such as `deu` or `eng+deu`. |
+| `OCR_MAX_FRAMES` | `4` | Frames per media item that are read. |
 | `THUMBNAIL_DIR` | `/app/data/thumbnails` | Generated thumbnail storage. |
-| `UPLOAD_DIR` | `/app/data/uploads` | Reserved local upload storage path. |
+| `UPLOAD_DIR` | `/app/data/uploads` | Uploaded files, scene clips and cached source objects. |
 | `IMAGE_EXTENSIONS` | `.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.gif` | File extensions to index. |
 | `AUDIO_EXTENSIONS` | `.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus` | Audio file extensions to index. |
 | `PDF_EXTENSIONS` | `.pdf` | PDF file extensions to index. |
 | `PDF_RENDER_DPI` | `144` | DPI used when rendering PDF pages with Poppler. |
 | `PDF_MAX_PAGES` | `100` | Maximum pages indexed per PDF. |
 | `PDF_SUMMARY_PAGES` | `8` | Maximum rendered pages sampled into the document summary vector. |
-| `AUDIO_TRANSCRIPTION_ENABLED` | `false` | Compatibility switch for transcript analysis. The repository-local text compatibility layer does not bundle a native transcription backend. |
+| `AUDIO_TRANSCRIPTION_ENABLED` | `false` | Transcribe speech in audio and video with a managed Whisper bundle. |
+| `AUDIO_TRANSCRIPTION_MODEL_ID` | `openai/whisper-large-v3-turbo` | Hugging Face id of the model. `AUDIO_TRANSCRIPTION_MODEL` is still read as an older name in direct runs. |
+| `AUDIO_TRANSCRIPTION_LANGUAGE` | `en` | Spoken language. |
+| `AUDIO_TRANSCRIPTION_DEVICE` | `auto` | `auto`, `cpu` or `cuda`. |
+| `AUDIO_TRANSCRIPTION_BATCH_CHUNKS`, `AUDIO_TRANSCRIPTION_MAX_BATCH_SIZE` | `true`, `4` | Transcribe several chunks at once, and how many. |
+| `AUDIO_TRANSCRIPTION_AUTO_DOWNLOAD` | `false` | Let the runtime fetch missing files. The model bundle itself has to be downloaded first, from the Models panel or `/api/models`. |
+| `AUDIO_TRANSCRIPTION_PROVIDER`, `AUDIO_TRANSCRIPTION_COMPUTE_TYPE`, `AUDIO_TRANSCRIPTION_THREADS` | `candle-whisper`, `automatic`, empty | Reported by `/api/models` or part of the indexing profile, without effect on transcription. |
 | `VOICE_REGISTRY_PATH` | `/app/data/recognized-voices.json` | Persistent speaker registry used to recognize recurring voices across audio files. |
 | `SMART_ALBUMS_FILE` | `/app/data/smart-albums.json` | Persistent smart album definitions used by the Albums UI and `/api/smart-albums` endpoints. |
 | `MODEL_BUNDLE_DIR` | `/app/data/models/bundles` | Local model bundle directory used by the capability crates' model stores. |
@@ -512,6 +546,10 @@ bun run test:service:smoke -- --disposable
 | `bun run service:down` | Stop background services without deleting persistent data volumes. |
 | `bun run service:ps` | Inspect background service state. |
 | `bun run service:clean` | Remove service containers, orphans, and disposable volumes. |
+| `bun run services:up`, `services:down`, `services:ps` | Start, stop or inspect Qdrant only. |
+| `bun run test:with-services` | Run the tests with Qdrant and stop it afterwards. |
+| `bun run test:qdrant:smoke` | Qdrant integration test against a real Qdrant. |
+| `bun run check:architecture` | Check that the domain does not import capability crates. |
 | `bun run sample:check` | Validate the internet sample-corpus manifest. |
 | `bun run sample:download` | Download showcase sample media into `sample-images/showcase`. |
 | `bun run test:sample` | Run sample-corpus tests. |
@@ -544,9 +582,9 @@ docker build -t image-similarity-service .
 - If video or audio indexing fails locally, confirm `ffmpeg` and `ffprobe` are installed and on `PATH`.
 - If `git status --short` is noisy, run `bun run check:hygiene` and confirm local generated directories are ignored.
 
-## Local Development
+## Running Parts Separately
 
-Run the backend locally:
+Run the backend without `bun dev`, against a Qdrant that is already up:
 
 ```bash
 QDRANT_URL=http://localhost:6333 \
@@ -554,93 +592,25 @@ MEDIA_SOURCES_FILE=config/media-sources.txt \
 cargo run --manifest-path backend/Cargo.toml --bin image-similarity-service
 ```
 
-Run the Rust test suite:
-
-```bash
-cargo test --manifest-path backend/Cargo.toml
-```
-
-Build the runtime image:
-
-```bash
-docker build -t image-similarity-service .
-```
-
-Run the same Rust tests inside Docker Compose:
+Run the Rust tests inside Docker Compose:
 
 ```bash
 docker compose --profile test run --rm test
 ```
 
-Run Qdrant only:
-
-```bash
-docker compose up qdrant
-```
-
-Download or refresh local sample people images without starting the full stack:
+Download sample people images, directly or as a Compose job:
 
 ```bash
 cargo run --manifest-path backend/Cargo.toml --bin seed_dummy_data
-```
-
-Run the Compose seed job again:
-
-```bash
 docker compose --profile seed run --rm seed-data
 ```
 
-### Frontend Development
-
-Install frontend dependencies with Bun:
-
-```bash
-bun install
-```
-
-Run the React dev server:
-
-```bash
-bun run dev
-```
-
-The dev script starts Qdrant through Docker Compose, runs the Rust API locally on `127.0.0.1:8000` with `cargo run`, then starts Vite on `127.0.0.1`. The Vite dev server proxies `/api`, `/thumbnails`, and `/uploads` to `http://127.0.0.1:8000`, so browser-facing API and media URLs stay root-relative in development.
-
-The default Docker Compose port mappings bind Qdrant to `127.0.0.1` on the host. To expose it to other machines, opt in deliberately by changing the `ports` mappings or using an override compose file; this service does not include user authentication.
-
-Start or refresh only Qdrant for the local dev server:
-
-```bash
-bun run dev:containers
-```
-
-Build the frontend into the ignored `frontend/dist` directory that the backend serves:
-
-```bash
-bun run build
-```
-
-Format and type-check the frontend:
-
-```bash
-bun run format
-bun run typecheck
-```
-
-Run the Playwright UI end-to-end tests:
-
-```bash
-bun run test:e2e
-```
-
-If Playwright browsers are not installed on the machine yet, install Chromium first:
-
-```bash
-bunx playwright install chromium
-```
+The Vite dev server proxies `/api`, `/thumbnails`, and `/uploads` to the port in `BIND_ADDR`, so
+browser-facing URLs stay root-relative. Compose publishes all ports on `127.0.0.1` only. The service
+has no user authentication, so expose it to other machines deliberately, with an override compose file.
 
 ## Notes
 
 - Re-running indexing upserts local images by deterministic ID based on absolute image path.
 - If an image file changes at the same path, run indexing again to refresh its vector, pHash, metadata, and thumbnail.
-- This version intentionally omits auth, users, async queues, and a separate frontend build pipeline.
+- There are no users or authentication.
