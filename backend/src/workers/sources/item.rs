@@ -1,28 +1,23 @@
-use std::collections::BTreeSet;
+//! One enumerated media object of a source and how its bytes are read.
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
-use futures_util::TryStreamExt;
-use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt};
-use sha2::Sha256;
-use url::Url;
+use object_store::ObjectStoreExt;
+use sha2::{Digest, Sha256};
 
-use crate::config::{Settings, SourceSettings};
-use crate::workers::media::audio::{decode_audio, is_audio_extension};
-use crate::workers::media::image_io::{iter_image_paths, load_media, relative_path};
+use super::object_store::object_store_for;
+use crate::config::Settings;
+use crate::workers::media::audio::decode_audio;
+use crate::workers::media::image_io::load_media;
 use crate::workers::media::media::DecodedMedia;
-use crate::workers::media::pdf::is_pdf_extension;
-use crate::workers::media::video::is_video_extension;
 
 #[derive(Clone, Debug)]
 pub struct SourceImage {
     pub source_id: String,
     pub source_type: String,
     pub source_uri: String,
-    #[allow(dead_code)]
     pub item_uri: String,
     pub id_base: String,
     pub display_path: String,
@@ -30,7 +25,7 @@ pub struct SourceImage {
     pub filename: String,
     pub size_bytes: u64,
     pub modified_at: f64,
-    loader: SourceLoader,
+    pub(super) loader: SourceLoader,
 }
 
 impl SourceImage {
@@ -118,7 +113,7 @@ impl SourceImage {
             | SourceLoader::LocalVideo(path)
             | SourceLoader::LocalAudio(path)
             | SourceLoader::LocalPdf(path) => Some(path),
-            SourceLoader::ObjectStoreObject(_) | SourceLoader::Unavailable(_) => None,
+            SourceLoader::ObjectStoreObject(_) => None,
         }
     }
 
@@ -141,7 +136,6 @@ impl SourceImage {
                 }
                 result
             }
-            SourceLoader::Unavailable(error) => Err(error.clone()),
         }
     }
 
@@ -161,7 +155,6 @@ impl SourceImage {
                 })
                 .await
             }
-            SourceLoader::Unavailable(error) => Err(error.clone()),
         }
     }
 
@@ -217,19 +210,26 @@ impl SourceImage {
 }
 
 #[derive(Clone, Debug)]
-enum SourceLoader {
+pub(super) enum SourceLoader {
     LocalImage(PathBuf),
     LocalVideo(PathBuf),
     LocalAudio(PathBuf),
     LocalPdf(PathBuf),
     ObjectStoreObject(ObjectStoreObjectRef),
-    Unavailable(String),
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
-pub enum ImageSource {
-    Local(LocalFolderSource),
-    ObjectStore(ObjectStoreSource),
-    Unavailable(UnavailableSource),
+pub(super) struct ObjectStoreObjectRef {
+    pub(super) scheme: String,
+    pub(super) bucket: String,
+    pub(super) key: String,
+    pub(super) kind: ObjectSourceKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ObjectSourceKind {
+    Audio,
+    Image,
+    Pdf,
+    Video,
 }

@@ -1,8 +1,10 @@
-use std::path::{Path as SourcePath, PathBuf as SourcePathBuf};
+//! Parsing of source specs into typed media sources with a stable ID, and their URI rules.
+
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sha2::{Digest as SourceDigest, Sha256 as SourceSha256};
-use url::Url as SourceUrl;
+use sha2::{Digest, Sha256};
+use url::Url;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MediaSource {
@@ -120,57 +122,56 @@ pub enum SourceDiagnosticCode {
 
 pub fn parse_media_source_spec(spec: &str) -> MediaSource {
     let original_spec = spec.trim().to_string();
-    let (kind, normalized_uri, display_name, mut diagnostics) =
-        match SourceUrl::parse(&original_spec) {
-            Ok(url) => match url.scheme() {
-                "file" | "local" => {
-                    let path = local_path_from_url(&url);
-                    let normalized_uri = normalize_local_path(&path);
-                    (
-                        SourceKind::Local,
-                        normalized_uri,
-                        path.file_name()
-                            .and_then(|name| name.to_str())
-                            .map(ToOwned::to_owned),
-                        Vec::new(),
-                    )
-                }
-                "s3" => object_source_from_url(SourceKind::S3, &url),
-                "minio" => object_source_from_url(SourceKind::Minio, &url),
-                "video" | "camera" => {
-                    let scheme = url.scheme().to_string();
-                    (
-                        SourceKind::Unsupported(scheme.clone()),
-                        original_spec.clone(),
-                        Some(scheme.clone()),
-                        vec![SourceDiagnostic::warning(
-                            SourceDiagnosticCode::UnsupportedKind,
-                            format!("{scheme} sources are not implemented yet"),
-                        )],
-                    )
-                }
-                other => (
-                    SourceKind::Unsupported(other.to_string()),
-                    original_spec.clone(),
-                    Some(other.to_string()),
-                    vec![SourceDiagnostic::error(
-                        SourceDiagnosticCode::UnsupportedKind,
-                        format!("Unsupported media source kind `{other}`"),
-                    )],
-                ),
-            },
-            Err(_) => {
-                let path = SourcePathBuf::from(&original_spec);
+    let (kind, normalized_uri, display_name, mut diagnostics) = match Url::parse(&original_spec) {
+        Ok(url) => match url.scheme() {
+            "file" | "local" => {
+                let path = local_path_from_url(&url);
+                let normalized_uri = normalize_local_path(&path);
                 (
                     SourceKind::Local,
-                    normalize_local_path(&path),
+                    normalized_uri,
                     path.file_name()
                         .and_then(|name| name.to_str())
                         .map(ToOwned::to_owned),
                     Vec::new(),
                 )
             }
-        };
+            "s3" => object_source_from_url(SourceKind::S3, &url),
+            "minio" => object_source_from_url(SourceKind::Minio, &url),
+            "video" | "camera" => {
+                let scheme = url.scheme().to_string();
+                (
+                    SourceKind::Unsupported(scheme.clone()),
+                    original_spec.clone(),
+                    Some(scheme.clone()),
+                    vec![SourceDiagnostic::warning(
+                        SourceDiagnosticCode::UnsupportedKind,
+                        format!("{scheme} sources are not implemented yet"),
+                    )],
+                )
+            }
+            other => (
+                SourceKind::Unsupported(other.to_string()),
+                original_spec.clone(),
+                Some(other.to_string()),
+                vec![SourceDiagnostic::error(
+                    SourceDiagnosticCode::UnsupportedKind,
+                    format!("Unsupported media source kind `{other}`"),
+                )],
+            ),
+        },
+        Err(_) => {
+            let path = PathBuf::from(&original_spec);
+            (
+                SourceKind::Local,
+                normalize_local_path(&path),
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(ToOwned::to_owned),
+                Vec::new(),
+            )
+        }
+    };
 
     if original_spec.is_empty() {
         diagnostics.push(SourceDiagnostic::error(
@@ -191,8 +192,8 @@ pub fn parse_media_source_spec(spec: &str) -> MediaSource {
     }
 }
 
-pub fn source_id(kind: &SourceKind, normalized_uri: &str) -> String {
-    let mut hasher = SourceSha256::new();
+fn source_id(kind: &SourceKind, normalized_uri: &str) -> String {
+    let mut hasher = Sha256::new();
     hasher.update(kind.as_str().as_bytes());
     hasher.update(b":");
     hasher.update(normalized_uri.as_bytes());
@@ -200,11 +201,11 @@ pub fn source_id(kind: &SourceKind, normalized_uri: &str) -> String {
     format!("src_v1_{}", hex_prefix(&digest, 8))
 }
 
-pub fn local_path_from_url(url: &SourceUrl) -> SourcePathBuf {
+pub(super) fn local_path_from_url(url: &Url) -> PathBuf {
     if url.scheme() == "file" {
         return url
             .to_file_path()
-            .unwrap_or_else(|_| SourcePathBuf::from(url.path()));
+            .unwrap_or_else(|_| PathBuf::from(url.path()));
     }
     let mut path = String::new();
     if let Some(host) = url.host_str() {
@@ -212,19 +213,10 @@ pub fn local_path_from_url(url: &SourceUrl) -> SourcePathBuf {
         path.push_str(host);
     }
     path.push_str(url.path());
-    SourcePathBuf::from(if path.is_empty() { url.path() } else { &path })
+    PathBuf::from(if path.is_empty() { url.path() } else { &path })
 }
 
-pub fn normalized_object_uri(scheme: &str, bucket: &str, path: &str) -> String {
-    let prefix = normalized_source_object_prefix(path);
-    if prefix.is_empty() {
-        format!("{scheme}://{bucket}")
-    } else {
-        format!("{scheme}://{bucket}/{prefix}")
-    }
-}
-
-pub fn normalized_source_object_prefix(path: &str) -> String {
+pub(super) fn normalized_object_prefix(path: &str) -> String {
     path.trim_start_matches('/')
         .trim_end_matches('/')
         .to_string()
@@ -232,7 +224,7 @@ pub fn normalized_source_object_prefix(path: &str) -> String {
 
 fn object_source_from_url(
     kind: SourceKind,
-    url: &SourceUrl,
+    url: &Url,
 ) -> (SourceKind, String, Option<String>, Vec<SourceDiagnostic>) {
     let scheme = kind.as_str().to_string();
     let Some(bucket) = url.host_str().filter(|bucket| !bucket.trim().is_empty()) else {
@@ -246,11 +238,11 @@ fn object_source_from_url(
             )],
         );
     };
-    let normalized_uri = normalized_object_uri(&scheme, bucket, url.path());
+    let normalized_uri = object_store_uri(&scheme, bucket, &normalized_object_prefix(url.path()));
     (kind, normalized_uri, Some(bucket.to_string()), Vec::new())
 }
 
-fn normalize_local_path(path: &SourcePath) -> String {
+fn normalize_local_path(path: &Path) -> String {
     path.canonicalize()
         .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
@@ -275,8 +267,19 @@ fn hex_prefix(bytes: &[u8], count: usize) -> String {
         .collect()
 }
 
+pub(super) fn object_store_uri(scheme: &str, bucket: &str, key_or_prefix: &str) -> String {
+    if key_or_prefix.is_empty() {
+        format!("{scheme}://{bucket}")
+    } else {
+        format!(
+            "{scheme}://{bucket}/{}",
+            key_or_prefix.trim_start_matches('/')
+        )
+    }
+}
+
 #[cfg(test)]
-mod model_tests {
+mod tests {
     use super::{parse_media_source_spec, SourceDiagnosticCode};
 
     #[test]

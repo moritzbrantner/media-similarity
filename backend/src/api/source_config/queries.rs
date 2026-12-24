@@ -84,13 +84,6 @@ pub(crate) fn supported_source_types() -> Vec<SupportedSourceType> {
     ]
 }
 
-pub(crate) fn video_source_extensions() -> Vec<String> {
-    [".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"]
-        .into_iter()
-        .map(ToOwned::to_owned)
-        .collect()
-}
-
 pub(crate) fn source_status(
     diagnostics: &[SourceDiagnostic],
     capabilities: &SourceCapabilities,

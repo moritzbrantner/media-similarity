@@ -1,82 +1,19 @@
-impl ImageSource {
-    pub fn uri(&self) -> String {
-        match self {
-            Self::Local(source) => source.uri(),
-            Self::ObjectStore(source) => source.uri.clone(),
-            Self::Unavailable(source) => source.uri.clone(),
-        }
-    }
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
-    pub fn local_root(&self) -> Option<&Path> {
-        match self {
-            Self::Local(source) => Some(source.root()),
-            Self::ObjectStore(_) | Self::Unavailable(_) => None,
-        }
-    }
-
-    pub async fn iter_images(&self) -> Result<Vec<SourceImage>, SourceUnavailable> {
-        match self {
-            Self::Local(source) => source.iter_images(),
-            Self::ObjectStore(source) => source.iter_images().await,
-            Self::Unavailable(source) => Err(SourceUnavailable(source.error.clone())),
-        }
-    }
-
-    pub(crate) fn iter_local_paths(
-        &self,
-        paths: &BTreeSet<PathBuf>,
-    ) -> Result<Vec<SourceImage>, SourceUnavailable> {
-        match self {
-            Self::Local(source) => source.iter_paths(paths),
-            Self::ObjectStore(_) | Self::Unavailable(_) => Ok(Vec::new()),
-        }
-    }
-
-    pub async fn iter_items(&self) -> Result<Vec<SourceImage>, SourceUnavailable> {
-        self.iter_images().await
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct SourceUnavailable(pub String);
-
-#[derive(Clone, Debug)]
-pub struct UnavailableSource {
-    uri: String,
-    error: String,
-}
+use super::item::{SourceImage, SourceLoader};
+use super::SourceUnavailable;
+use crate::workers::media::audio::is_audio_extension;
+use crate::workers::media::image_io::{iter_image_paths, relative_path};
+use crate::workers::media::pdf::is_pdf_extension;
+use crate::workers::media::video::{is_video_extension, VIDEO_EXTENSIONS};
 
 #[derive(Clone, Debug)]
 pub struct LocalFolderSource {
     id: String,
     root: PathBuf,
     extensions: BTreeSet<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct ObjectStoreSource {
-    id: String,
-    scheme: String,
-    bucket: String,
-    prefix: String,
-    uri: String,
-    settings: SourceSettings,
-}
-
-#[derive(Clone, Debug)]
-pub struct ObjectStoreObjectRef {
-    scheme: String,
-    bucket: String,
-    key: String,
-    kind: ObjectSourceKind,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ObjectSourceKind {
-    Audio,
-    Image,
-    Pdf,
-    Video,
 }
 
 impl LocalFolderSource {
@@ -88,7 +25,7 @@ impl LocalFolderSource {
         pdf_extensions: BTreeSet<String>,
     ) -> Self {
         let mut extensions = image_extensions;
-        extensions.extend(video_extensions());
+        extensions.extend(VIDEO_EXTENSIONS.map(String::from));
         extensions.extend(audio_extensions);
         extensions.extend(pdf_extensions);
         Self {
@@ -120,7 +57,7 @@ impl LocalFolderSource {
             .collect()
     }
 
-    fn iter_paths(
+    pub(super) fn iter_paths(
         &self,
         paths: &BTreeSet<PathBuf>,
     ) -> Result<Vec<SourceImage>, SourceUnavailable> {
@@ -136,7 +73,8 @@ impl LocalFolderSource {
 
         for path in paths {
             let normalized_path = path.canonicalize().unwrap_or_else(|_| path.clone());
-            if normalized_path != normalized_root && !normalized_path.starts_with(&normalized_root) {
+            if normalized_path != normalized_root && !normalized_path.starts_with(&normalized_root)
+            {
                 continue;
             }
             if has_hidden_component_from_root(&normalized_path, &normalized_root) {
