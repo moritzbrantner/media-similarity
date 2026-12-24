@@ -27,7 +27,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(settings: Settings) -> Self {
-        let store: Arc<dyn MediaVectorStore> = Arc::new(QdrantImageStore::new_with_options(
+        let store: Arc<dyn MediaVectorStore> = Arc::new(QdrantImageStore::new(
             settings.qdrant_url.clone(),
             settings.qdrant_collection.clone(),
             settings.visual_embedding_vector_size,
