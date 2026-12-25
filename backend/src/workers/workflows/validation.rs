@@ -173,7 +173,6 @@ fn validate_config(
         "faces.analyze" => {
             validator.validate_f32_config("face_detection_min_confidence", 0.0, 1.0);
             validator.validate_f32_config("face_cluster_threshold", 0.0, 2.0);
-            validator.validate_u32_config("face_min_cluster_images", 1, u32::MAX);
             validator.validate_usize_config("face_max_frames_per_media", 1, usize::MAX);
         }
         "gif.decode" => {

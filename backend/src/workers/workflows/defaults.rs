@@ -435,10 +435,6 @@ fn face_config(settings: &Settings) -> BTreeMap<String, Value> {
             json!(settings.face_cluster_threshold),
         ),
         (
-            "face_min_cluster_images".to_string(),
-            json!(settings.face_min_cluster_images),
-        ),
-        (
             "face_max_frames_per_media".to_string(),
             json!(settings.face_max_frames_per_media),
         ),

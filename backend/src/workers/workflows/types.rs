@@ -247,9 +247,6 @@ impl CompiledMediaWorkflow {
         if let Some(value) = self.config_f32("faces.analyze", "face_cluster_threshold") {
             settings.face_cluster_threshold = value;
         }
-        if let Some(value) = self.config_u32("faces.analyze", "face_min_cluster_images") {
-            settings.face_min_cluster_images = value;
-        }
         if let Some(value) = self.config_usize("faces.analyze", "face_max_frames_per_media") {
             settings.face_max_frames_per_media = value;
         }

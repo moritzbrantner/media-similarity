@@ -326,13 +326,6 @@ export function IndexingConfigurationPage({
                   value={draft.face_cluster_threshold}
                 />
                 <NumberField
-                  id="face-min-cluster-images"
-                  label="Face cluster images"
-                  min={1}
-                  onChange={(value) => updateDraft("face_min_cluster_images", value)}
-                  value={draft.face_min_cluster_images}
-                />
-                <NumberField
                   id="face-max-frames"
                   label="Face frames per media"
                   min={1}

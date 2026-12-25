@@ -36,7 +36,6 @@ async fn qdrant_smoke_indexes_and_searches_static_image() {
         upload_dir,
         voice_registry_path: root.path().join("recognized-voices.json"),
         media_sources_file: root.path().join("config/media-sources.txt"),
-        vector_size: 32,
         visual_embedding_backend: "legacy".to_string(),
         visual_embedding_vector_size: 32,
         face_embedding_vector_size: 32,

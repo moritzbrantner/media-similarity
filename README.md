@@ -307,6 +307,12 @@ curl -X POST http://localhost:8000/api/index
 
 Use this only when it is acceptable to rebuild the index and generated artifacts from the configured sources. If you have edited smart albums, workflows, recognized voice labels, or source configuration in the UI, copy those JSON/config files out of `APP_DATA_DIR` before deleting it.
 
+#### Updates That Reindex
+
+Some updates change what indexing stores. The next index run then processes every item again; nothing has to be deleted, and the old records stay searchable until they are replaced. The changes so far, newest first:
+
+- Index profile 9: `VECTOR_SIZE`, `VISUAL_EMBEDDING_BATCH_SIZE`, `FACE_MIN_CLUSTER_IMAGES`, `AUDIO_TRANSCRIPTION_THREADS`, `AUDIO_TRANSCRIPTION_COMPUTE_TYPE` and `AUDIO_TRANSCRIPTION_PROVIDER` are gone. They had no effect on results. Delete them from `.env`; values that are still set are ignored.
+
 For a disposable all-media readiness check against the showcase corpus:
 
 ```bash
@@ -372,19 +378,16 @@ and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 | `CONTAINER_BIND_ADDR` | `0.0.0.0:8000` | Address used inside the API container. The port mapping and the web proxy expect port 8000. |
 | `FRONTEND_SERVING_ENABLED` | `true` | Serve the built frontend from the backend in direct runs. Docker Compose always turns this off because the web container serves it. |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | Directory of the built frontend. `STATIC_DIR` is the older name and still works. |
-| `VECTOR_SIZE` | `512` | Older setting without effect on vectors; a change reindexes everything. |
 | `CLIP_MODEL_NAME` | `sentence-transformers/clip-ViT-B-32` | Model name reported for the visual embedding. The model itself comes from the managed bundle. |
 | `VISUAL_EMBEDDING_ENABLED` | `true` | Use the CLIP model. Otherwise search works on plain colour vectors. |
 | `VISUAL_EMBEDDING_BACKEND` | `onnx` | Any other value also selects colour vectors. |
 | `VISUAL_EMBEDDING_MODEL_PATH`, `VISUAL_EMBEDDING_PREPROCESSOR_PATH` | `data/models/visual/…` | Model files used when no managed bundle is downloaded. |
 | `VISUAL_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `visual` vector in Qdrant; must match the model. |
-| `VISUAL_EMBEDDING_BATCH_SIZE` | `8` | No effect on inference; a change reindexes everything. |
 | `FACE_ANALYSIS_ENABLED` | `true` | Detect faces and group them into people. |
 | `FACE_DETECTION_MODEL_PATH`, `FACE_EMBEDDING_MODEL_PATH` | `data/models/faces/…` | Model files used when no managed bundle is downloaded. |
 | `FACE_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `face` vector in Qdrant; must match the model. |
 | `FACE_DETECTION_MIN_CONFIDENCE` | `0.75` | Detections below this confidence are dropped. |
 | `FACE_CLUSTER_THRESHOLD` | `0.38` | Largest cosine distance at which two faces count as the same person. |
-| `FACE_MIN_CLUSTER_IMAGES` | `2` | Stored and shown in the UI, without effect on grouping; a change reindexes everything. |
 | `FACE_MAX_FRAMES_PER_MEDIA` | `8` | Frames per media item that are searched for faces. |
 | `OCR_ENABLED` | `true` | Read text in images, video frames and PDF pages. |
 | `OCR_COMMAND` | `tesseract` | Tesseract executable. |
@@ -404,7 +407,6 @@ and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 | `AUDIO_TRANSCRIPTION_DEVICE` | `auto` | `auto`, `cpu` or `cuda`. |
 | `AUDIO_TRANSCRIPTION_BATCH_CHUNKS`, `AUDIO_TRANSCRIPTION_MAX_BATCH_SIZE` | `true`, `4` | Transcribe several chunks at once, and how many. |
 | `AUDIO_TRANSCRIPTION_AUTO_DOWNLOAD` | `false` | Let the runtime fetch missing files. The model bundle itself has to be downloaded first, from the Models panel or `/api/models`. |
-| `AUDIO_TRANSCRIPTION_PROVIDER`, `AUDIO_TRANSCRIPTION_COMPUTE_TYPE`, `AUDIO_TRANSCRIPTION_THREADS` | `candle-whisper`, `automatic`, empty | Reported by `/api/models` or part of the indexing profile, without effect on transcription. |
 | `VOICE_REGISTRY_PATH` | `/app/data/recognized-voices.json` | Persistent speaker registry used to recognize recurring voices across audio files. |
 | `SMART_ALBUMS_FILE` | `/app/data/smart-albums.json` | Persistent smart album definitions used by the Albums UI and `/api/smart-albums` endpoints. |
 | `MODEL_BUNDLE_DIR` | `/app/data/models/bundles` | Local model bundle directory used by the capability crates' model stores. |

@@ -124,7 +124,6 @@ export type SourceIndexingConfig = {
   face_analysis_enabled: boolean;
   face_detection_min_confidence: number;
   face_cluster_threshold: number;
-  face_min_cluster_images: number;
   face_max_frames_per_media: number;
   gif_sample_frames: number;
   gif_max_decode_frames: number;
@@ -191,7 +190,6 @@ export type AudioTranscriptionModelsResponse = {
   provider: string;
   configured_model: string;
   device: string;
-  compute_type: string;
   language: string | null;
   batch_chunks: boolean;
   max_batch_size: number | null;

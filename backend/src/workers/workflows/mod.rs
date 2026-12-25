@@ -150,6 +150,28 @@ mod tests {
     }
 
     #[test]
+    fn saved_workflows_with_the_removed_cluster_setting_still_work() {
+        let mut settings = Settings::default();
+        let mut library = default_media_workflow_library(&settings);
+        for entry in &mut library.documents {
+            for node in &mut entry.document.nodes {
+                if node.data.processor == "faces.analyze" {
+                    node.data
+                        .config
+                        .insert("face_min_cluster_images".to_string(), serde_json::json!(2));
+                }
+            }
+        }
+
+        assert_eq!(validate_media_workflow_library(&library), Vec::new());
+        let workflow =
+            compile_media_workflow(MediaFileKind::StaticImage, WorkflowMode::Index, &library)
+                .unwrap();
+        workflow.apply_to_settings(&mut settings);
+        assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
     fn missing_file_load_reports_error() {
         let path =
             std::env::temp_dir().join(format!("missing-workflows-{}.json", uuid::Uuid::new_v4()));

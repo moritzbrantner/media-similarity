@@ -60,7 +60,6 @@ impl TestApp {
             smart_albums_file: root.path().join("smart-albums.json"),
             model_bundle_dir: root.path().join("model-bundles"),
             media_sources_file: root.path().join("config/media-sources.txt"),
-            vector_size: 32,
             visual_embedding_backend: "legacy".to_string(),
             visual_embedding_vector_size: 32,
             face_embedding_vector_size: 32,

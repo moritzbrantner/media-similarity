@@ -1419,7 +1419,6 @@ async fn source_config_api_updates_runtime_indexing_configuration() {
                     "visual_embedding_enabled": false,
                     "face_detection_min_confidence": 0.6,
                     "face_cluster_threshold": 0.4,
-                    "face_min_cluster_images": 3,
                     "face_max_frames_per_media": 6,
                     "gif_sample_frames": 8,
                     "gif_max_decode_frames": 128,
@@ -1460,7 +1459,6 @@ async fn source_config_api_updates_runtime_indexing_configuration() {
                     "face_analysis_enabled": true,
                     "face_detection_min_confidence": 1.4,
                     "face_cluster_threshold": 0.4,
-                    "face_min_cluster_images": 1,
                     "face_max_frames_per_media": 1,
                     "gif_sample_frames": 1,
                     "gif_max_decode_frames": 1,
@@ -1862,7 +1860,6 @@ async fn audio_transcription_model_endpoints_use_native_model_bundles() {
     assert_eq!(catalog["provider"], "candle-whisper");
     assert_eq!(catalog["configured_model"], "openai/whisper-large-v3-turbo");
     assert_eq!(catalog["device"], "auto");
-    assert_eq!(catalog["compute_type"], "automatic");
     assert_eq!(catalog["batch_chunks"], true);
     assert_eq!(catalog["max_batch_size"], 4);
     let model = catalog["models"].as_array().unwrap().first().unwrap();
