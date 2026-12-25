@@ -240,7 +240,9 @@ impl ImageIndexer {
             audio_analysis: media.audio_analysis.clone(),
             ocr_text: ocr_analysis.text,
             ocr_frames: ocr_analysis.frames,
-            visual_embedding_model: Some(self.embedder.model_name().to_string()),
+            visual_embedding_model: settings
+                .visual_embedding_enabled
+                .then(|| self.embedder.model_name().to_string()),
             faces: options.face_analysis.faces.clone(),
             people: options.face_analysis.person_clusters.clone(),
             artifacts,

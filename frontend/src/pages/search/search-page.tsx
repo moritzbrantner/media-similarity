@@ -202,15 +202,6 @@ export function SearchPage({
                   searchPending,
                 })}
               </p>
-              {activeResponse?.query_visual_embedding_degraded ? (
-                <p className="text-sm font-medium text-amber-700">
-                  Visual embedding is running in degraded mode
-                  {activeResponse.query_visual_embedding_model
-                    ? ` (${activeResponse.query_visual_embedding_model})`
-                    : ""}
-                  .
-                </p>
-              ) : null}
               {faceResponse?.query.model_status.degraded ? (
                 <p className="text-sm font-medium text-amber-700">
                   Face search is running in degraded mode.

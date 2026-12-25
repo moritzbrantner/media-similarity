@@ -44,7 +44,6 @@ async fn status_and_readiness_paths_never_download_model_bundles() {
     deny_model_network();
     let app = TestApp::new(|settings| {
         settings.visual_embedding_enabled = true;
-        settings.visual_embedding_backend = "onnx".to_string();
         settings.face_analysis_enabled = true;
         settings.audio_transcription_enabled = true;
         let hf_cache = settings.model_bundle_dir.with_file_name("hf-cache");
@@ -95,7 +94,6 @@ async fn indexing_with_uncached_model_roles_does_not_download_them() {
     let app = TestApp::new(|settings| {
         settings.image_extensions = parse_extensions(".png").unwrap();
         settings.visual_embedding_enabled = true;
-        settings.visual_embedding_backend = "onnx".to_string();
         settings.face_analysis_enabled = true;
         settings.audio_transcription_enabled = false;
         let hf_cache = settings.model_bundle_dir.with_file_name("hf-cache");

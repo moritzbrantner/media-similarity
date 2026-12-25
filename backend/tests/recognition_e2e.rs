@@ -102,7 +102,6 @@ async fn local_static_image_reindex_replaces_stale_media_point() {
         settings.image_extensions = parse_extensions(".jpg").unwrap();
         settings.default_search_limit = 5;
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;
@@ -299,7 +298,7 @@ async fn metadata_filter_combinations_are_applied_together() {
     for payload in [&matching, &wrong_source, &wrong_person] {
         app.state
             .store
-            .upsert_media(payload, vec![0.1; 32])
+            .upsert_media(payload, Some(vec![0.1; 32]))
             .await
             .unwrap();
     }
@@ -424,7 +423,7 @@ async fn identity_person_merge_updates_inverse_index() {
     ];
     app.state
         .store
-        .upsert_media(&payload, vec![0.1; 32])
+        .upsert_media(&payload, Some(vec![0.1; 32]))
         .await
         .unwrap();
     app.state
@@ -494,7 +493,7 @@ async fn identity_merge_handles_missing_sources_without_corrupting_target() {
     ];
     app.state
         .store
-        .upsert_media(&payload, vec![0.1; 32])
+        .upsert_media(&payload, Some(vec![0.1; 32]))
         .await
         .unwrap();
     app.state
@@ -572,7 +571,7 @@ async fn identity_speaker_rename_updates_inverse_index_and_registry() {
     });
     app.state
         .store
-        .upsert_media(&payload, vec![0.1; 32])
+        .upsert_media(&payload, Some(vec![0.1; 32]))
         .await
         .unwrap();
 
@@ -610,7 +609,7 @@ async fn smart_album_crud_filters_text_and_duplicate_groups() {
     invoice.phash = "0000000000000000".to_string();
     app.state
         .store
-        .upsert_media(&invoice, vec![0.1; 32])
+        .upsert_media(&invoice, Some(vec![0.1; 32]))
         .await
         .unwrap();
 
@@ -619,7 +618,7 @@ async fn smart_album_crud_filters_text_and_duplicate_groups() {
     duplicate.phash = "0000000000000001".to_string();
     app.state
         .store
-        .upsert_media(&duplicate, vec![0.1; 32])
+        .upsert_media(&duplicate, Some(vec![0.1; 32]))
         .await
         .unwrap();
 
@@ -629,7 +628,7 @@ async fn smart_album_crud_filters_text_and_duplicate_groups() {
     other.phash = "ffffffffffffffff".to_string();
     app.state
         .store
-        .upsert_media(&other, vec![0.1; 32])
+        .upsert_media(&other, Some(vec![0.1; 32]))
         .await
         .unwrap();
 
@@ -718,7 +717,7 @@ async fn smart_album_pagination_sorting_and_invalid_inputs() {
         };
         app.state
             .store
-            .upsert_media(&payload, vec![0.1; 32])
+            .upsert_media(&payload, Some(vec![0.1; 32]))
             .await
             .unwrap();
     }
@@ -1563,7 +1562,6 @@ async fn readiness_reports_not_ready_when_required_visual_model_is_missing() {
     let app = TestApp::new(|settings| {
         let root = settings.source_image_dir.parent().unwrap().to_path_buf();
         settings.visual_embedding_enabled = true;
-        settings.visual_embedding_backend = "onnx".to_string();
         settings.visual_embedding_model_path = root.join("missing-model.onnx");
         settings.visual_embedding_preprocessor_path = root.join("missing-preprocessor.json");
         settings.model_bundle_dir = root.join("missing-bundles");

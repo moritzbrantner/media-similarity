@@ -14,7 +14,6 @@ async fn watcher_indexes_updates_and_prunes_without_full_collection_scans() {
     let app = TestApp::new(|settings| {
         settings.image_extensions = parse_extensions(".png").unwrap();
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;
@@ -88,7 +87,6 @@ async fn watcher_indexes_and_prunes_a_moved_directory_subtree() {
     let app = TestApp::new(|settings| {
         settings.image_extensions = parse_extensions(".png").unwrap();
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;

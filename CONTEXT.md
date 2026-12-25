@@ -44,10 +44,10 @@ A structured parse, reachability, enumeration, indexing, or model-readiness
 message attached to a media source or source item.
 _Avoid_: status string
 
-**Feature degradation**:
-A model-backed analysis was skipped or incomplete while the source item was
-still indexed where possible.
-_Avoid_: source failure
+**Switched-off stage**:
+A model-backed analysis that the configuration or a workflow turns off. The item
+is indexed without its results, and that is not a failure.
+_Avoid_: degradation, fallback
 
 **Query upload**:
 A user-supplied media file decoded for search but not permanently indexed as a
@@ -93,9 +93,11 @@ A command or report that evaluates model-backed behavior against the quality
 corpus.
 _Avoid_: benchmark when referring to acceptance checks
 
-**Degraded mode**:
-Results produced without the configured quality model active.
-_Avoid_: normal fallback
+**Model failure**:
+A switched-on model or tool that is missing, breaks or runs out of time. The item
+or query fails with an error that names the stage and the reason. Nothing is put
+in the place of the result, and the next run tries the item again.
+_Avoid_: degraded mode, fallback
 
 **Advertised capability**:
 A default-enabled local setup feature that the project claims as part of
@@ -148,7 +150,7 @@ _Avoid_: vector index
 ## Native Transcription Scope
 
 The native transcription PRD keeps the existing query upload, media point,
-visual vector, degraded mode, and quality gate vocabulary. It does not introduce
+visual vector, model failure, and quality gate vocabulary. It does not introduce
 Python WhisperX execution, CPU-first transcription behavior, diarization,
 word-level alignment, transcript export, or separate first-class transcript
 records.

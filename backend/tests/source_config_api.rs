@@ -313,7 +313,6 @@ async fn source_config_app() -> TestApp {
         settings.audio_extensions = parse_extensions(".mp3").unwrap();
         settings.pdf_extensions = parse_extensions(".pdf").unwrap();
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;

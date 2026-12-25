@@ -348,8 +348,6 @@ pub struct SearchResponse {
     pub query_ocr_text: String,
     #[serde(default)]
     pub query_visual_embedding_model: Option<String>,
-    #[serde(default)]
-    pub query_visual_embedding_degraded: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

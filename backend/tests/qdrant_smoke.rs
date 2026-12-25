@@ -10,6 +10,7 @@ use image_similarity_service::api::AppState;
 use image_similarity_service::config::{parse_extensions, Settings};
 use image_similarity_service::workers::indexer::ImageIndexer;
 use image_similarity_service::workers::media::image_io::load_media_bytes;
+use image_similarity_service::workers::media::visual_embedding::LegacyColorEmbedder;
 use image_similarity_service::workers::search::ImageSearchService;
 
 #[tokio::test]
@@ -36,7 +37,6 @@ async fn qdrant_smoke_indexes_and_searches_static_image() {
         upload_dir,
         voice_registry_path: root.path().join("recognized-voices.json"),
         media_sources_file: root.path().join("config/media-sources.txt"),
-        visual_embedding_backend: "legacy".to_string(),
         visual_embedding_vector_size: 32,
         face_embedding_vector_size: 32,
         default_search_limit: 5,
@@ -54,7 +54,10 @@ async fn qdrant_smoke_indexes_and_searches_static_image() {
     write_pattern_image(&red, 64, 40, [220, 20, 20], [20, 20, 20]);
     write_pattern_image(&green, 48, 48, [20, 180, 80], [20, 20, 20]);
 
-    let state = Arc::new(AppState::new(settings.clone()));
+    let state = Arc::new(AppState::with_embedder(
+        settings.clone(),
+        Arc::new(LegacyColorEmbedder::new("test-colors", 32)),
+    ));
     let indexer = ImageIndexer::new(
         settings.clone(),
         state.store.clone(),
@@ -87,6 +90,25 @@ async fn qdrant_smoke_indexes_and_searches_static_image() {
     );
     assert_exact_top_match(&settings, &search, &red, "smoke-red.png").await;
     assert_exact_top_match(&settings, &search, &green, "smoke-green.png").await;
+
+    // With visual embedding switched off, media points are stored without a visual vector.
+    fs::remove_file(&green).unwrap();
+    let without_vectors = Settings {
+        visual_embedding_enabled: false,
+        ..settings.clone()
+    };
+    let reindexed = ImageIndexer::new(without_vectors, state.store.clone(), state.embedder.clone())
+        .index_sources()
+        .await;
+    assert_eq!(reindexed.indexed, 1, "{:?}", reindexed.errors);
+    assert_eq!(reindexed.failed, 0, "{:?}", reindexed.errors);
+    assert_eq!(state.store.scroll_media_points().await.unwrap().len(), 1);
+    assert!(state
+        .store
+        .search_visual(vec![1.0; 32], 5)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 async fn assert_exact_top_match(

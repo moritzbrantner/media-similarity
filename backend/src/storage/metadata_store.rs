@@ -66,7 +66,11 @@ impl MediaVectorStore for MetadataIndexStore {
         Ok(())
     }
 
-    async fn upsert_media(&self, payload: &ImagePayload, vector: Vec<f32>) -> Result<(), String> {
+    async fn upsert_media(
+        &self,
+        payload: &ImagePayload,
+        vector: Option<Vec<f32>>,
+    ) -> Result<(), String> {
         let mut state = self.projection().await?;
         let result = match self.inner.upsert_media(payload, vector).await {
             Ok(()) => Self::index(&mut state)?.upsert(payload),

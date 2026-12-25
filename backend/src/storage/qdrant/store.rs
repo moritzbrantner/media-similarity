@@ -141,7 +141,11 @@ impl MediaVectorStore for QdrantImageStore {
         self.ensure_collection_contract().await
     }
 
-    async fn upsert_media(&self, payload: &ImagePayload, vector: Vec<f32>) -> Result<(), String> {
+    async fn upsert_media(
+        &self,
+        payload: &ImagePayload,
+        vector: Option<Vec<f32>>,
+    ) -> Result<(), String> {
         let mut payload_value = serde_json::to_value(payload).map_err(|error| error.to_string())?;
         set_payload_kind(&mut payload_value, "media");
         add_media_filter_payload_fields(&mut payload_value, payload);

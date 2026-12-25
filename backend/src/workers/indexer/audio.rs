@@ -24,7 +24,7 @@ impl ImageIndexer {
                 )
             })
             .await?;
-        let mut outcome = IndexOneOutcome::default();
+        let mut points = Vec::new();
         let total = segments.len();
         for (index, segment) in segments.iter().enumerate() {
             recorder.current_part("audio_segment", index, total);
@@ -39,9 +39,8 @@ impl ImageIndexer {
             let vector = self
                 .embed_media(&segment.media, &settings, recorder)
                 .await?;
-            self.commit_point(&payload, vector, recorder).await?;
-            outcome.insert(payload.id);
+            points.push((payload, vector));
         }
-        Ok(outcome)
+        self.commit_points(points, recorder).await
     }
 }

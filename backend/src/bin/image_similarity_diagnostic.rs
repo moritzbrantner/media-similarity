@@ -43,7 +43,9 @@ fn run() -> Result<(), String> {
         return Err("no scoreable diagnostic pairs".to_string());
     }
 
-    let active_visual = build_visual_embedder(&settings);
+    let active_visual = settings
+        .visual_embedding_enabled
+        .then(|| build_visual_embedder(&settings));
     let legacy_visual = LegacyColorEmbedder::new(
         format!("legacy-diagnostic:{}", settings.clip_model_name),
         settings.visual_embedding_vector_size,
@@ -77,9 +79,9 @@ fn run() -> Result<(), String> {
     println!("## Pair Scores");
     println!();
     println!(
-        "| pair_id | expected | left | right | active_visual_model | active_visual_degraded | active_visual_cosine | legacy_color_cosine | face_model_cosine | notes |"
+        "| pair_id | expected | left | right | active_visual_model | active_visual_cosine | legacy_color_cosine | face_model_cosine | notes |"
     );
-    println!("| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |");
+    println!("| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |");
 
     let total_pairs = pairs.len();
     let mut failed_pairs = 0usize;
@@ -87,7 +89,7 @@ fn run() -> Result<(), String> {
         let result = score_pair(
             &pair,
             &settings,
-            active_visual.as_ref(),
+            active_visual.as_deref(),
             &legacy_visual,
             face_active,
         );
@@ -99,13 +101,12 @@ fn run() -> Result<(), String> {
             Err(error) => {
                 failed_pairs += 1;
                 println!(
-                    "| {} | {} | {} | {} | {} | {} |  |  |  | {} |",
+                    "| {} | {} | {} | {} | {} |  |  |  | {} |",
                     escape_table(&pair.id),
                     escape_table(&pair.expected),
                     escape_table(&pair.left.display().to_string()),
                     escape_table(&pair.right.display().to_string()),
-                    escape_table(active_visual.model_name()),
-                    active_visual.is_degraded(),
+                    escape_table(visual_model_name(active_visual.as_deref())),
                     escape_table(&error)
                 );
             }
@@ -325,7 +326,6 @@ struct PairRow {
     left: String,
     right: String,
     active_visual_model: String,
-    active_visual_degraded: bool,
     active_visual_cosine: Option<f32>,
     legacy_color_cosine: Option<f32>,
     face_model_cosine: Option<f32>,
@@ -336,13 +336,12 @@ struct PairRow {
 impl PairRow {
     fn to_markdown(&self) -> String {
         format!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             escape_table(&self.pair_id),
             escape_table(&self.expected),
             escape_table(&self.left),
             escape_table(&self.right),
             escape_table(&self.active_visual_model),
-            self.active_visual_degraded,
             format_score(self.active_visual_cosine),
             format_score(self.legacy_color_cosine),
             format_score(self.face_model_cosine),
@@ -351,10 +350,14 @@ impl PairRow {
     }
 }
 
+fn visual_model_name(active_visual: Option<&dyn VisualEmbeddingBackend>) -> &str {
+    active_visual.map_or("switched off", VisualEmbeddingBackend::model_name)
+}
+
 fn score_pair(
     pair: &DiagnosticPair,
     settings: &Settings,
-    active_visual: &dyn VisualEmbeddingBackend,
+    active_visual: Option<&dyn VisualEmbeddingBackend>,
     legacy_visual: &LegacyColorEmbedder,
     face_active: bool,
 ) -> Result<PairRow, String> {
@@ -368,21 +371,14 @@ fn score_pair(
     })?;
     let mut notes = Vec::new();
 
-    let degraded_before = active_visual.is_degraded();
-    let mut active_left =
-        active_visual.embed_media(&left.sampled_frames, settings.gif_motion_weight)?;
-    let active_right =
-        active_visual.embed_media(&right.sampled_frames, settings.gif_motion_weight)?;
-    if active_visual.is_degraded() != degraded_before {
-        // The fallback embedder switched backends mid-pair; a cosine between an ONNX
-        // vector and a legacy color vector is meaningless, so embed both sides again
-        // with the backend that is now active.
-        active_left =
-            active_visual.embed_media(&left.sampled_frames, settings.gif_motion_weight)?;
-        notes.push(
-            "active visual backend degraded during this pair; re-embedded both sides".to_string(),
-        );
-    }
+    let active_visual_cosine = active_visual
+        .map(|embedder| {
+            let weight = settings.gif_motion_weight;
+            let left = embedder.embed_media(&left.sampled_frames, weight)?;
+            let right = embedder.embed_media(&right.sampled_frames, weight)?;
+            Ok::<_, String>(cosine(&left, &right))
+        })
+        .transpose()?;
     let legacy_left =
         legacy_visual.embed_media(&left.sampled_frames, settings.gif_motion_weight)?;
     let legacy_right =
@@ -427,9 +423,8 @@ fn score_pair(
         expected: pair.expected.clone(),
         left: pair.left.display().to_string(),
         right: pair.right.display().to_string(),
-        active_visual_model: active_visual.model_name().to_string(),
-        active_visual_degraded: active_visual.is_degraded(),
-        active_visual_cosine: Some(cosine(&active_left, &active_right)),
+        active_visual_model: visual_model_name(active_visual).to_string(),
+        active_visual_cosine,
         legacy_color_cosine: Some(cosine(&legacy_left, &legacy_right)),
         face_model_cosine,
         notes,

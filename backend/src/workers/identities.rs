@@ -788,7 +788,7 @@ mod tests {
         async fn upsert_media(
             &self,
             _payload: &ImagePayload,
-            _vector: Vec<f32>,
+            _vector: Option<Vec<f32>>,
         ) -> Result<(), String> {
             Ok(())
         }

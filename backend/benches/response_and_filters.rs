@@ -74,7 +74,6 @@ fn response_and_filters(c: &mut Criterion) {
             query_audio_analysis: None,
             query_ocr_text: String::new(),
             query_visual_embedding_model: Some("bench".to_string()),
-            query_visual_embedding_degraded: false,
         };
         b.iter(|| serde_json::to_vec(std::hint::black_box(&response)).unwrap())
     });

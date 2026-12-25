@@ -27,6 +27,12 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(settings: Settings) -> Self {
+        let embedder = build_visual_embedder(&settings);
+        Self::with_embedder(settings, embedder)
+    }
+
+    /// The state with another visual embedder than the configured model, for tests.
+    pub fn with_embedder(settings: Settings, embedder: Arc<dyn VisualEmbeddingBackend>) -> Self {
         let store: Arc<dyn MediaVectorStore> = Arc::new(QdrantImageStore::new(
             settings.qdrant_url.clone(),
             settings.qdrant_collection.clone(),
@@ -47,7 +53,6 @@ impl AppState {
                 &settings.qdrant_collection,
             )),
         };
-        let embedder = build_visual_embedder(&settings);
         let indexing_config = RwLock::new(EditableIndexingConfig::from_settings(&settings));
         let source_specs = RwLock::new(settings.source_specs());
         let workflow_library = RwLock::new(load_workflow_library_or_default(&settings));

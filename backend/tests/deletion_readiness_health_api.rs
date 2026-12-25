@@ -116,7 +116,7 @@ async fn deleting_indexed_source_removes_only_matching_records() {
 
 #[tokio::test]
 async fn readiness_creates_required_qdrant_payload_indexes() {
-    let app = focused_app(|_| {}).await;
+    let app = focused_app(|settings| settings.visual_embedding_enabled = false).await;
 
     let response = app.raw_get("/api/ready").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -208,8 +208,6 @@ async fn focused_app(
         settings.pdf_extensions = Default::default();
         settings.default_search_limit = 10;
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_enabled = false;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;

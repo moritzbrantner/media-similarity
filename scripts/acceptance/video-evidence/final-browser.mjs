@@ -43,7 +43,6 @@ assert(
 let image = await search("image", `${root}/sources/budget.png`);
 assert.equal(image.results[0].image.filename, "budget.png");
 assert.equal(image.results[0].hash_distance, 0);
-assert.equal(image.query_visual_embedding_degraded, false);
 await p
   .locator("select")
   .filter({ has: p.locator('option[value="phash_distance"]') })

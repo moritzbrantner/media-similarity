@@ -25,7 +25,7 @@ impl ImageIndexer {
                 )
             })
             .await?;
-        let mut outcome = IndexOneOutcome::default();
+        let mut points = Vec::new();
         let total = scenes.len();
         for (index, scene) in scenes.iter().enumerate() {
             recorder.current_part("video_scene", index, total);
@@ -50,9 +50,8 @@ impl ImageIndexer {
                 PayloadBuildOptions::new(&face_analysis).with_video_scene(scene),
             )?;
             let vector = self.embed_media(&scene.media, &settings, recorder).await?;
-            self.commit_point(&payload, vector, recorder).await?;
-            outcome.insert(payload.id);
+            points.push((payload, vector));
         }
-        Ok(outcome)
+        self.commit_points(points, recorder).await
     }
 }

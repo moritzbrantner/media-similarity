@@ -34,7 +34,7 @@ Shared conventions resolved to source revision
   the same speech identity, complete producer receipts and scene relations.
   Video upload, scene selection and separate audio upload work in Chromium.
 - Actual CLIP self-search returns `budget.png` first, cosine above 0.999, pHash
-  distance zero and no degraded model flag. Duplicate-only/exclude predicates,
+  distance zero. Duplicate-only/exclude predicates,
   typed video/audio text filters, name/path, limit and sort controls work.
 - Actual YuNet/SFace search returns the indexed Obama image and existing person
   identity. Qdrant stores a deterministic physical UUID while payload face and

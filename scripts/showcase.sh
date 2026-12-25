@@ -3,7 +3,7 @@
 #
 # Checks prerequisites, prepares a separate showcase data directory, starts Qdrant via
 # the detected Compose command, downloads the sample corpus when missing, starts the
-# backend and the Vite UI with heavy model roles disabled, indexes the sample corpus,
+# backend and the Vite UI with the model roles switched off, indexes the sample corpus,
 # verifies a sample query and keeps running until interrupted.
 set -euo pipefail
 
@@ -36,7 +36,7 @@ usage() {
 Usage: bash scripts/showcase.sh [--check-prereqs|--seed-only|--check|--dev]
 
 Without arguments (`bun run showcase`): check prerequisites, start Qdrant, the
-backend and the Vite UI with heavy model roles disabled, download and index the
+backend and the Vite UI with the model roles switched off, download and index the
 sample corpus, verify a sample query, then keep running until Ctrl-C.
 
 Options:
@@ -258,13 +258,24 @@ sample_query_file() {
   find "$sample_query_dir" -type f 2>/dev/null | sort | head -n 1
 }
 
+# Searching with an uploaded file needs the visual model. Without it the sample query asks for a
+# file name instead. A backend that does not say is treated as having the model.
+visual_embedding_is_off() {
+  local enabled
+  enabled="$(curl -fsS --max-time 10 "$api_url/api/source-config" 2>/dev/null |
+    json_eval 'data?.indexing?.visual_embedding_enabled')" || return 1
+  [[ "$enabled" == false ]]
+}
+
 # Set by seed_showcase for the full flow's summary line.
-seed_query_file=""
+seed_query_name="wikimedia-example"
+seed_query_label=""
 seed_result_count=0
 seed_top_match=""
 
 seed_showcase() {
-  local tmp body_file job_id code
+  local tmp body_file job_id code endpoint seed_query_file
+  local -a request
   seed_query_file="$(sample_query_file)"
   if [[ -z "$seed_query_file" ]]; then
     printf 'error: no sample query files in %s; run bun run sample:download\n' "$sample_query_dir" >&2
@@ -285,13 +296,25 @@ seed_showcase() {
   fi
   wait_for_index_job "$job_id"
 
+  if visual_embedding_is_off; then
+    printf 'Visual embedding is switched off; the sample query looks for a file name\n' >&2
+    endpoint=/api/smart-albums/preview
+    request=(-H 'Content-Type: application/json' --data
+      "{\"name\":\"Sample query\",\"criteria\":{\"name_query\":\"$seed_query_name\"}}")
+    seed_query_label="files named \"$seed_query_name\", as a smart album rule"
+  else
+    endpoint=/api/search
+    request=(-F "file=@${seed_query_file}")
+    seed_query_label="upload ${seed_query_file#"$project_root"/}"
+  fi
+
   code="$(curl -sS --max-time 300 -o "$body_file" -w '%{http_code}' -X POST \
-    -F "file=@${seed_query_file}" "$api_url/api/search?limit=12")" || {
-    printf 'error: sample query against %s/api/search failed\n' "$api_url" >&2
+    "${request[@]}" "$api_url$endpoint?limit=12")" || {
+    printf 'error: sample query against %s%s failed\n' "$api_url" "$endpoint" >&2
     return 1
   }
   if [[ "$code" != 2?? ]]; then
-    printf 'error: POST %s/api/search returned HTTP %s:\n' "$api_url" "$code" >&2
+    printf 'error: POST %s%s returned HTTP %s:\n' "$api_url" "$endpoint" "$code" >&2
     cat "$body_file" >&2
     printf '\n' >&2
     return 1
@@ -300,7 +323,7 @@ seed_showcase() {
   seed_result_count="$(json_eval '(data.results ?? []).length + (data.scenes ?? []).reduce((total, scene) => total + (scene.results ?? []).length, 0)' <"$body_file")"
   seed_top_match="$(json_eval '((data.results ?? [])[0] ?? (data.scenes ?? []).flatMap((scene) => scene.results ?? [])[0])?.image?.filename ?? ""' <"$body_file")"
 
-  printf 'sample query returned %s result(s) for %s\n' "$seed_result_count" "${seed_query_file#"$project_root"/}"
+  printf 'sample query returned %s result(s) for %s\n' "$seed_result_count" "$seed_query_label"
   if [[ "$seed_result_count" -lt 1 ]]; then
     printf 'error: the sample query returned no results; check the indexing job logs at %s/api/jobs/%s\n' "$api_url" "$job_id" >&2
     return 1
@@ -352,8 +375,8 @@ export_backend_env() {
   export SMART_ALBUMS_FILE="$showcase_app_dir/smart-albums.json"
   export MODEL_BUNDLE_DIR="$showcase_app_dir/models/bundles"
   export MODEL_HF_CACHE_DIR="$showcase_app_dir/models/hf-cache"
-  # Heavy model roles stay off: search runs on pHash and the built-in color vectors,
-  # and /api/ready does not wait for model downloads. Enable roles later in the UI.
+  # Model roles stay off, so nothing has to be downloaded and /api/ready does not wait.
+  # Text, filters and albums work; enable roles later in the UI.
   export VISUAL_EMBEDDING_ENABLED=false
   export FACE_ANALYSIS_ENABLED=false
   export AUDIO_TRANSCRIPTION_ENABLED=false
@@ -457,8 +480,8 @@ run_showcase() {
   seed_showcase
   wait_for_ui
 
-  printf 'sample query: upload %s in the UI (it returned %s result(s), top match %s)\nshowcase ready: %s\n' \
-    "${seed_query_file#"$project_root"/}" "$seed_result_count" "${seed_top_match:-n/a}" "$ui_url"
+  printf 'sample query: %s in the UI (it returned %s result(s), top match %s)\nshowcase ready: %s\n' \
+    "$seed_query_label" "$seed_result_count" "${seed_top_match:-n/a}" "$ui_url"
   printf 'Press Ctrl-C to stop the showcase.\n' >&2
 
   wait -n "$backend_pid" "$vite_pid"

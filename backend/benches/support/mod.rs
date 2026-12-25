@@ -141,7 +141,7 @@ pub fn synthetic_payload(index: usize) -> ImagePayload {
             frame_index: 0,
             text: format!("frame text {index}"),
         }],
-        visual_embedding_model: Some("legacy-disabled".to_string()),
+        visual_embedding_model: Some("bench-colors".to_string()),
         faces: Vec::new(),
         people: vec![PersonSummary {
             person_id: format!("person-{:03}", index % 16),
