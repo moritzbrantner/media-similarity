@@ -3,6 +3,7 @@ use super::recorder::IndexRunRecorder;
 use super::{ImageIndexer, IndexOneOutcome};
 use crate::workers::media::audio::decode_source_audio_segments_cancellable;
 use crate::workers::media::faces::FaceAnalysis;
+use crate::workers::media::ocr::extract_media_ocr;
 use crate::workers::sources::SourceImage;
 use crate::workers::workflows::MediaFileKind;
 
@@ -29,12 +30,13 @@ impl ImageIndexer {
         for (index, segment) in segments.iter().enumerate() {
             recorder.current_part("audio_segment", index, total);
             recorder.check_cancelled()?;
+            let ocr = extract_media_ocr(&segment.media, &settings)?;
             let face_analysis = FaceAnalysis::default();
             let payload = self.build_payload(
                 source_image,
                 &segment.media,
                 &settings,
-                PayloadBuildOptions::new(&face_analysis).with_audio_segment(segment),
+                PayloadBuildOptions::new(&face_analysis, ocr).with_audio_segment(segment),
             )?;
             let vector = self
                 .embed_media(&segment.media, &settings, recorder)

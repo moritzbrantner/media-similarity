@@ -89,8 +89,12 @@ test("previews source lifecycle inventory from the source configuration panel", 
 
   await expect.poll(() => mocks.sourceConfigPreviews.length).toBe(1);
   await expect(page.getByText("2 item(s)").first()).toBeVisible();
-  await expect(page.getByText("Feature degraded: visual_embedding").first()).toBeVisible();
-  await expect(page.getByText("Required by current sources. Feature degraded")).toBeVisible();
+  await expect(
+    page.getByText("Missing models, items will fail: visual_embedding").first(),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Required by current sources. Items that need this role fail"),
+  ).toBeVisible();
 });
 
 test("disables active models from the source configuration panel", async ({ page }) => {

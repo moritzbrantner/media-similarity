@@ -1,7 +1,7 @@
 use super::payload::PayloadBuildOptions;
 use super::recorder::IndexRunRecorder;
 use super::{source_file_kind, ImageIndexer, IndexOneOutcome};
-use crate::workers::media::faces::analyze_faces_for_media_cancellable;
+use crate::workers::media::faces::{detect_media_faces, store_media_faces};
 use crate::workers::media::image_io::image_id_for_uri;
 use crate::workers::media::ocr::extract_media_ocr;
 use crate::workers::media::photo_metadata::extract_photo_metadata;
@@ -47,35 +47,35 @@ impl ImageIndexer {
         recorder.check_cancelled()?;
         recorder.current_part("face_analysis", 2, 7);
         let media_id = image_id_for_uri(&source_image.id_base);
-        let face_analysis = analyze_faces_for_media_cancellable(
+        let faces =
+            detect_media_faces(&settings, &media, &media_id, || recorder.is_cancelled()).await?;
+        recorder.check_cancelled()?;
+        recorder.current_part("ocr", 3, 7);
+        let ocr_analysis = extract_media_ocr(&media, &settings)?;
+        recorder.check_cancelled()?;
+        recorder.current_part("embedding", 4, 7);
+        let vector = self.embed_media(&media, &settings, recorder).await?;
+        recorder.check_cancelled()?;
+        // Every model has delivered; only now is anything stored.
+        recorder.current_part("payload", 5, 7);
+        let face_analysis = store_media_faces(
             &settings,
             self.store.as_ref(),
-            &media,
+            faces,
             &media_id,
             Some(source_image.source_uri.clone()),
             Some(source_image.item_uri.clone()),
             || recorder.is_cancelled(),
         )
         .await?;
-        recorder.check_cancelled()?;
-        recorder.current_part("ocr", 3, 7);
-        let ocr_analysis = extract_media_ocr(&media, &settings).unwrap_or_else(|error| {
-            tracing::warn!(%error, "OCR extraction failed");
-            Default::default()
-        });
-        recorder.check_cancelled()?;
-        recorder.current_part("payload", 4, 7);
         let payload = self.build_payload(
             source_image,
             &media,
             &settings,
-            PayloadBuildOptions::new(&face_analysis)
+            PayloadBuildOptions::new(&face_analysis, ocr_analysis)
                 .with_photo_metadata(photo_metadata)
-                .with_ocr(ocr_analysis)
                 .with_animated_thumbnail(workflow.processor_enabled("thumbnail.ensure_animated")),
         )?;
-        recorder.current_part("embedding", 5, 7);
-        let vector = self.embed_media(&media, &settings, recorder).await?;
         recorder.check_cancelled()?;
         recorder.current_part("qdrant", 6, 7);
         self.commit_points(vec![(payload, vector)], recorder).await

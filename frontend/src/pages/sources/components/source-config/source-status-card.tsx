@@ -68,7 +68,9 @@ export function SourceStatusCard({
                 <span>{inventory.scanned_count} item(s)</span>
                 {inventory.truncated ? <span>truncated</span> : null}
                 {inventory.degraded_model_roles.length > 0 ? (
-                  <span>Feature degraded: {inventory.degraded_model_roles.join(", ")}</span>
+                  <span>
+                    Missing models, items will fail: {inventory.degraded_model_roles.join(", ")}
+                  </span>
                 ) : null}
               </div>
               <div className="mt-2 flex flex-wrap gap-1">

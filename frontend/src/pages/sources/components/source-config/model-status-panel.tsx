@@ -144,7 +144,7 @@ function ModelStatusCard({
           <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span>
             {sourceDegraded
-              ? "Required by current sources. Feature degraded until this role is active."
+              ? "Required by current sources. Items that need this role fail to index until it is active."
               : "Required by current sources."}
           </span>
         </div>

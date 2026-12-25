@@ -188,7 +188,9 @@ fn source_inventory(
     for role in &degraded_model_roles {
         source.diagnostics.push(SourceDiagnostic::warning(
             SourceDiagnosticCode::ModelFeatureUnavailable,
-            format!("Model role `{role}` is not active; related analysis will be degraded"),
+            format!(
+                "Model role `{role}` is not active; items that need it fail to index until it is"
+            ),
         ));
     }
     source.status = super::queries::source_status(&source.diagnostics, &source.capabilities);

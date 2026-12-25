@@ -200,7 +200,7 @@ fn missing_optional_model_detail(status: &ModelRuntimeStatus) -> String {
             status.label, status.configured
         )
     });
-    format!("{base}; related analysis will be skipped or unavailable until the model is downloaded")
+    format!("{base}; items that need it fail to index until the model is downloaded")
 }
 
 fn media_tool_checks(settings: &crate::config::Settings) -> Vec<ReadinessCheck> {

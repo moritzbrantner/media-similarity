@@ -312,6 +312,7 @@ Use this only when it is acceptable to rebuild the index and generated artifacts
 
 Some updates change what indexing stores. The next index run then processes every item again; nothing has to be deleted, and the old records stay searchable until they are replaced. The changes so far, newest first:
 
+- Index profile 11: a missing or failing face model or Tesseract now fails the item. Before, media was stored as if it had no faces or no text. Install Tesseract and download the face models, or set `OCR_ENABLED=false` or `FACE_ANALYSIS_ENABLED=false`.
 - Index profile 10: media is no longer stored with colour vectors in the place of the visual model. Items that were indexed that way get real vectors, or are reported as failed while the model does not work.
 - Index profile 9: `VECTOR_SIZE`, `VISUAL_EMBEDDING_BATCH_SIZE`, `FACE_MIN_CLUSTER_IMAGES`, `AUDIO_TRANSCRIPTION_THREADS`, `AUDIO_TRANSCRIPTION_COMPUTE_TYPE` and `AUDIO_TRANSCRIPTION_PROVIDER` are gone. They had no effect on results. Delete them from `.env`; values that are still set are ignored.
 
@@ -331,6 +332,10 @@ Audio query search and source audio indexing use FFmpeg to render deterministic 
 Speech in audio and video is transcribed with a managed Whisper bundle when `AUDIO_TRANSCRIPTION_ENABLED` is on. Without it, the transcript fields stay empty.
 
 PDF query search and source PDF indexing use Poppler commands. Each source PDF creates one `pdf_document` summary record plus one `pdf_page` record for each rendered page up to `PDF_MAX_PAGES`. PDF text search combines embedded text from `pdftotext` with OCR over rendered pages. The rendered page images reuse the same thumbnail, pHash, and vector search pipeline as other visual media.
+
+#### When A Model Fails
+
+A model or tool that is switched on has to work. If it is missing, breaks or takes too long, the item is reported as failed in the job, with the stage, the model and the reason, and nothing of it is stored. The other items are still indexed. The next run tries the failed items again. A stage that is switched off is skipped and is not a failure.
 
 ## Configuration
 
@@ -385,13 +390,13 @@ and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 | `VISUAL_EMBEDDING_BACKEND` | `onnx` | `onnx` is the only value; the service refuses to start on another one. |
 | `VISUAL_EMBEDDING_MODEL_PATH`, `VISUAL_EMBEDDING_PREPROCESSOR_PATH` | `data/models/visual/…` | Model files used when no managed bundle is downloaded. |
 | `VISUAL_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `visual` vector in Qdrant; must match the model. |
-| `FACE_ANALYSIS_ENABLED` | `true` | Detect faces and group them into people. |
+| `FACE_ANALYSIS_ENABLED` | `true` | Detect faces and group them into people. While this is on, both face models have to work; otherwise items are reported as failed. |
 | `FACE_DETECTION_MODEL_PATH`, `FACE_EMBEDDING_MODEL_PATH` | `data/models/faces/…` | Model files used when no managed bundle is downloaded. |
 | `FACE_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `face` vector in Qdrant; must match the model. |
 | `FACE_DETECTION_MIN_CONFIDENCE` | `0.75` | Detections below this confidence are dropped. |
 | `FACE_CLUSTER_THRESHOLD` | `0.38` | Largest cosine distance at which two faces count as the same person. |
 | `FACE_MAX_FRAMES_PER_MEDIA` | `8` | Frames per media item that are searched for faces. |
-| `OCR_ENABLED` | `true` | Read text in images, video frames and PDF pages. |
+| `OCR_ENABLED` | `true` | Read text in images, video frames and PDF pages. While this is on, Tesseract has to work: items whose text cannot be read are reported as failed. |
 | `OCR_COMMAND` | `tesseract` | Tesseract executable. |
 | `OCR_LANGUAGE` | `eng` | Tesseract language, such as `deu` or `eng+deu`. |
 | `OCR_MAX_FRAMES` | `4` | Frames per media item that are read. |

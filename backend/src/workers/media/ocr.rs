@@ -13,6 +13,8 @@ use crate::workers::media::media::DecodedMedia;
 
 const MAX_OCR_IMAGE_EDGE: u32 = 2_000;
 
+/// Reads the text in a media item. No text is an ordinary answer, also when text recognition is
+/// switched off; a missing or failing Tesseract is an error.
 pub fn extract_media_ocr(media: &DecodedMedia, settings: &Settings) -> Result<OcrAnalysis, String> {
     if !settings.ocr_enabled {
         return Ok(OcrAnalysis::default());
@@ -91,13 +93,15 @@ pub fn ocr_match_score(ocr_text: &str, normalized_query: &str) -> Option<f32> {
 }
 
 fn recognize_image_text(image: &RgbImage, settings: &Settings) -> Result<String, String> {
-    recognize_image_text_with_availability(image, settings).map(Option::unwrap_or_default)
+    run_ocr_command(image, settings).map_err(|reason| {
+        format!(
+            "text recognition with `{}` failed: {reason}",
+            settings.ocr_command
+        )
+    })
 }
 
-fn recognize_image_text_with_availability(
-    image: &RgbImage,
-    settings: &Settings,
-) -> Result<Option<String>, String> {
+fn run_ocr_command(image: &RgbImage, settings: &Settings) -> Result<String, String> {
     std::fs::create_dir_all(&settings.upload_dir).map_err(|error| error.to_string())?;
     let image_path = settings
         .upload_dir
@@ -118,10 +122,16 @@ fn recognize_image_text_with_availability(
 
     match output {
         Ok(output) if output.status.success() => {
-            Ok(Some(String::from_utf8_lossy(&output.stdout).to_string()))
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
         }
-        Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Ok(output) => Err(format!(
+            "{}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err("the command is unavailable; install Tesseract or set OCR_COMMAND".to_string())
+        }
         Err(error) => Err(error.to_string()),
     }
 }
@@ -144,8 +154,7 @@ pub fn video_ocr_json(
         upload_dir: std::env::temp_dir(),
         ..Settings::default()
     };
-    let text = recognize_image_text_with_availability(&prepared, &settings)?
-        .ok_or_else(|| format!("OCR engine `{}` is unavailable", settings.ocr_command))?;
+    let text = recognize_image_text(&prepared, &settings)?;
     let mut document = media_intelligence_analysis::visible_text::ocr::OcrDocument::new(
         normalize_ocr_text(&text),
         image.width(),

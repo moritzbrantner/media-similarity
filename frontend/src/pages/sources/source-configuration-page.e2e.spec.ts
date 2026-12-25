@@ -23,7 +23,9 @@ test("edits, previews, and saves media sources", async ({ page }) => {
   await page.getByRole("button", { name: "Preview" }).click();
   await expect.poll(() => mocks.sourceConfigPreviews.length).toBe(1);
   await expect(page.getByText("2 item(s)").first()).toBeVisible();
-  await expect(page.getByText("Feature degraded: visual_embedding").first()).toBeVisible();
+  await expect(
+    page.getByText("Missing models, items will fail: visual_embedding").first(),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => mocks.sourceConfigPuts.length).toBe(1);

@@ -81,6 +81,7 @@ impl TestApp {
             face_embedding_vector_size: 32,
             default_search_limit: 10,
             duplicate_hash_distance: 8,
+            face_analysis_enabled: false,
             ocr_enabled: false,
             image_sources: Vec::new(),
             ..Settings::default()

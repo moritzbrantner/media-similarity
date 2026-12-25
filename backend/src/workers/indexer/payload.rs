@@ -11,7 +11,6 @@ use crate::workers::media::faces::FaceAnalysis;
 use crate::workers::media::hashing::phash_image;
 use crate::workers::media::image_io::{dimensions, image_id_for_uri};
 use crate::workers::media::media::{DecodedMedia, MediaKind};
-use crate::workers::media::ocr::extract_media_ocr;
 use crate::workers::media::thumbnails::{
     discard_thumbnails, ensure_animated_thumbnail, ensure_thumbnail,
 };
@@ -22,19 +21,19 @@ pub(super) struct PayloadBuildOptions<'a> {
     video_scene: Option<&'a SourceVideoScene>,
     audio_segment: Option<&'a SourceAudioSegment>,
     pdf_context: Option<&'a PdfPayloadContext>,
-    ocr_override: Option<OcrAnalysis>,
+    ocr: OcrAnalysis,
     photo_metadata: Option<PhotoMetadataPayload>,
     face_analysis: &'a FaceAnalysis,
     animated_thumbnail_enabled: bool,
 }
 
 impl<'a> PayloadBuildOptions<'a> {
-    pub(super) fn new(face_analysis: &'a FaceAnalysis) -> Self {
+    pub(super) fn new(face_analysis: &'a FaceAnalysis, ocr: OcrAnalysis) -> Self {
         Self {
             video_scene: None,
             audio_segment: None,
             pdf_context: None,
-            ocr_override: None,
+            ocr,
             photo_metadata: None,
             face_analysis,
             animated_thumbnail_enabled: true,
@@ -43,7 +42,6 @@ impl<'a> PayloadBuildOptions<'a> {
 
     pub(super) fn with_video_scene(mut self, scene: &'a SourceVideoScene) -> Self {
         self.video_scene = Some(scene);
-        self.ocr_override = Some(scene.ocr.clone());
         self
     }
 
@@ -54,11 +52,6 @@ impl<'a> PayloadBuildOptions<'a> {
 
     pub(super) fn with_pdf_context(mut self, context: &'a PdfPayloadContext) -> Self {
         self.pdf_context = Some(context);
-        self
-    }
-
-    pub(super) fn with_ocr(mut self, analysis: OcrAnalysis) -> Self {
-        self.ocr_override = Some(analysis);
         self
     }
 
@@ -143,12 +136,7 @@ impl ImageIndexer {
                 None
             };
         let (width, height) = dimensions(&media.poster);
-        let ocr_analysis = options.ocr_override.unwrap_or_else(|| {
-            extract_media_ocr(media, settings).unwrap_or_else(|error| {
-                tracing::warn!(%error, "OCR extraction failed");
-                Default::default()
-            })
-        });
+        let ocr_analysis = options.ocr;
         let relative_path = if let Some(pdf) = pdf_context {
             pdf.relative_path.clone()
         } else if let Some(scene) = video_scene {

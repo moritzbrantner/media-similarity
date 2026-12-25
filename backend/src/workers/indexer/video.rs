@@ -1,7 +1,7 @@
 use super::payload::PayloadBuildOptions;
 use super::recorder::IndexRunRecorder;
 use super::{ImageIndexer, IndexOneOutcome};
-use crate::workers::media::faces::analyze_faces_for_media_cancellable;
+use crate::workers::media::faces::{detect_media_faces, store_media_faces};
 use crate::workers::media::image_io::image_id_for_uri;
 use crate::workers::media::video::decode_source_video_scenes_cancellable;
 use crate::workers::sources::SourceImage;
@@ -25,17 +25,29 @@ impl ImageIndexer {
                 )
             })
             .await?;
-        let mut points = Vec::new();
+        let mut analyzed = Vec::new();
         let total = scenes.len();
         for (index, scene) in scenes.iter().enumerate() {
             recorder.current_part("video_scene", index, total);
             recorder.check_cancelled()?;
             let id_base = format!("{}#scene={}", source_image.id_base, scene.scene_index + 1);
             let media_id = image_id_for_uri(&id_base);
-            let face_analysis = analyze_faces_for_media_cancellable(
+            let faces = detect_media_faces(&settings, &scene.media, &media_id, || {
+                recorder.is_cancelled()
+            })
+            .await?;
+            recorder.check_cancelled()?;
+            let vector = self.embed_media(&scene.media, &settings, recorder).await?;
+            analyzed.push((scene, media_id, faces, vector));
+        }
+
+        // Every model has delivered for every scene; only now is anything stored.
+        let mut points = Vec::new();
+        for (scene, media_id, faces, vector) in analyzed {
+            let face_analysis = store_media_faces(
                 &settings,
                 self.store.as_ref(),
-                &scene.media,
+                faces,
                 &media_id,
                 Some(source_image.source_uri.clone()),
                 Some(source_image.item_uri.clone()),
@@ -47,9 +59,8 @@ impl ImageIndexer {
                 source_image,
                 &scene.media,
                 &settings,
-                PayloadBuildOptions::new(&face_analysis).with_video_scene(scene),
+                PayloadBuildOptions::new(&face_analysis, scene.ocr.clone()).with_video_scene(scene),
             )?;
-            let vector = self.embed_media(&scene.media, &settings, recorder).await?;
             points.push((payload, vector));
         }
         self.commit_points(points, recorder).await

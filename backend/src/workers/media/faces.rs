@@ -15,8 +15,12 @@ use crate::config::Settings;
 use crate::domain::models::{FaceBoxPayload, FaceDetectionPayload, PersonSummary};
 use crate::storage::MediaVectorStore;
 use crate::workers::media::media::DecodedMedia;
-use crate::workers::media::models::{load_role_bundle, ModelRole};
+use crate::workers::media::models::{
+    face_detection_spec, face_embedding_spec, load_role_bundle, model_failure, model_not_available,
+    ModelRole,
+};
 use crate::workers::media::persons::{assign_person, face_point_payload, summarize_people};
+use crate::workers::media::visual_embedding::ONNX_TIMEOUT_HINT;
 
 const FACE_ANALYSIS_TIMEOUT: Duration = Duration::from_secs(30);
 const FACE_ANALYSIS_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -34,8 +38,6 @@ pub struct DetectedFace {
     pub bbox: FaceBox,
     pub confidence: f32,
     pub embedding: Vec<f32>,
-    pub person_id: Option<String>,
-    pub person_label: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -46,44 +48,16 @@ pub struct FaceBox {
     pub height: f32,
 }
 
-pub async fn analyze_faces_for_media(
+/// Finds the faces of a media item with the face models. Nothing is stored. No faces is an ordinary
+/// answer, also when face analysis is switched off; a model that fails or is too slow is an error.
+pub async fn detect_media_faces(
     settings: &Settings,
-    store: &dyn MediaVectorStore,
     media: &DecodedMedia,
     media_id: &str,
-    source_uri: Option<String>,
-    source_item_uri: Option<String>,
-) -> FaceAnalysis {
-    match analyze_faces_for_media_cancellable(
-        settings,
-        store,
-        media,
-        media_id,
-        source_uri,
-        source_item_uri,
-        || false,
-    )
-    .await
-    {
-        Ok(analysis) => analysis,
-        Err(error) => {
-            tracing::warn!(%error, %media_id, "face analysis skipped");
-            FaceAnalysis::default()
-        }
-    }
-}
-
-pub async fn analyze_faces_for_media_cancellable(
-    settings: &Settings,
-    store: &dyn MediaVectorStore,
-    media: &DecodedMedia,
-    media_id: &str,
-    source_uri: Option<String>,
-    source_item_uri: Option<String>,
-    mut is_cancelled: impl FnMut() -> bool,
-) -> Result<FaceAnalysis, String> {
+    is_cancelled: impl FnMut() -> bool,
+) -> Result<Vec<DetectedFace>, String> {
     if !settings.face_analysis_enabled || media.kind.as_str() == "audio" {
-        return Ok(FaceAnalysis::default());
+        return Ok(Vec::new());
     }
 
     let analysis_settings = settings.clone();
@@ -98,57 +72,54 @@ pub async fn analyze_faces_for_media_cancellable(
         let _ = sender.send(result);
     });
 
-    let detected = match receive_face_analysis_result(
-        receiver,
-        FACE_ANALYSIS_TIMEOUT,
-        &mut is_cancelled,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(FaceAnalysisWorkerError::Cancelled) => return Err("job cancelled".to_string()),
-        Err(FaceAnalysisWorkerError::TimedOut(timeout)) => {
-            tracing::warn!(
-                %media_id,
-                timeout_seconds = timeout.as_secs(),
-                "face analysis timed out; skipping faces for media item"
-            );
-            return Ok(FaceAnalysis::default());
-        }
-        Err(FaceAnalysisWorkerError::Disconnected) => {
-            return Err("face analysis worker stopped before returning a result".to_string());
-        }
-    };
+    receive_face_analysis_result(receiver, FACE_ANALYSIS_TIMEOUT, is_cancelled)
+        .await
+        .map_err(|error| match error {
+            FaceAnalysisWorkerError::Cancelled => "job cancelled".to_string(),
+            FaceAnalysisWorkerError::TimedOut(timeout) => format!(
+                "face detection and embedding with `{}` and `{}` failed: timed out after {} \
+                 seconds; {ONNX_TIMEOUT_HINT}",
+                face_detection_spec().name,
+                face_embedding_spec().name,
+                timeout.as_secs()
+            ),
+            FaceAnalysisWorkerError::Disconnected => format!(
+                "face detection and embedding with `{}` and `{}` failed: ended without a result",
+                face_detection_spec().name,
+                face_embedding_spec().name
+            ),
+        })?
+}
 
-    let mut detected = match detected {
-        Ok(faces) => faces,
-        Err(error) => {
-            tracing::warn!(%error, %media_id, "face analysis skipped");
-            return Ok(FaceAnalysis::default());
-        }
-    };
-
+/// Assigns detected faces to people and stores the face points of a media item.
+pub async fn store_media_faces(
+    settings: &Settings,
+    store: &dyn MediaVectorStore,
+    faces: Vec<DetectedFace>,
+    media_id: &str,
+    source_uri: Option<String>,
+    source_item_uri: Option<String>,
+    mut is_cancelled: impl FnMut() -> bool,
+) -> Result<FaceAnalysis, String> {
     let mut payload_faces = Vec::new();
-    for face in &mut detected {
+    for face in faces {
         if is_cancelled() {
             return Err("job cancelled".to_string());
         }
         let assignment =
-            assign_person(store, settings, &face.face_id, face.embedding.clone()).await;
+            assign_person(store, settings, &face.face_id, face.embedding.clone()).await?;
         if is_cancelled() {
             return Err("job cancelled".to_string());
         }
-        face.person_id = Some(assignment.person_id.clone());
-        face.person_label = assignment.person_label.clone();
 
         let payload = FaceDetectionPayload {
-            face_id: face.face_id.clone(),
+            face_id: face.face_id,
             media_id: media_id.to_string(),
             frame_index: face.frame_index,
-            bbox: face.bbox.clone().into(),
+            bbox: face.bbox.into(),
             confidence: face.confidence,
-            person_id: face.person_id.clone(),
-            person_label: face.person_label.clone(),
+            person_id: Some(assignment.person_id.clone()),
+            person_label: assignment.person_label.clone(),
         };
         let point = face_point_payload(
             &payload,
@@ -156,9 +127,10 @@ pub async fn analyze_faces_for_media_cancellable(
             source_uri.clone(),
             source_item_uri.clone(),
         );
-        if let Err(error) = store.upsert_face(&point, face.embedding.clone()).await {
-            tracing::warn!(%error, face_id = %face.face_id, "could not upsert face point");
-        }
+        store
+            .upsert_face(&point, face.embedding)
+            .await
+            .map_err(|error| format!("could not store face `{}`: {error}", payload.face_id))?;
         payload_faces.push(payload);
     }
 
@@ -234,8 +206,6 @@ impl FaceAnalyzer {
                     bbox,
                     confidence: detection.confidence,
                     embedding,
-                    person_id: None,
-                    person_label: None,
                 };
                 if !is_duplicate_face(&candidate, &faces, self.detector.cluster_threshold) {
                     faces.push(candidate);
@@ -270,14 +240,11 @@ impl FaceDetector {
     }
 
     pub fn detect(&self, image: &RgbImage) -> Result<Vec<SharedFaceDetection>, String> {
-        let bundle = load_role_bundle(ModelRole::FaceDetection, &self.settings).ok();
-        if bundle.is_none() && !self.model_path.is_file() {
-            return Err(format!(
-                "face detection model is not available at {}",
-                self.model_path.display()
-            ));
-        }
+        self.run(image)
+            .map_err(|reason| model_failure(ModelRole::FaceDetection, &self.settings, reason))
+    }
 
+    fn run(&self, image: &RgbImage) -> Result<Vec<SharedFaceDetection>, String> {
         let model_path = self.model_path.clone();
         let min_confidence = self.min_confidence;
         let settings = self.settings.clone();
@@ -299,7 +266,7 @@ impl FaceDetector {
                             OnnxFaceDetector::with_options(options, runner)
                                 .map_err(|error| error.to_string())
                         } else {
-                            Err(bundle_error)
+                            Err(model_not_available(ModelRole::FaceDetection, &bundle_error))
                         }
                     });
                 std::sync::Mutex::new(runner)
@@ -338,14 +305,11 @@ impl FaceEmbedder {
         image: &RgbImage,
         detection: &SharedFaceDetection,
     ) -> Result<Vec<f32>, String> {
-        let bundle = load_role_bundle(ModelRole::FaceEmbedding, &self.settings).ok();
-        if bundle.is_none() && !self.model_path.is_file() {
-            return Err(format!(
-                "face embedding model is not available at {}",
-                self.model_path.display()
-            ));
-        }
+        self.run(image, detection)
+            .map_err(|reason| model_failure(ModelRole::FaceEmbedding, &self.settings, reason))
+    }
 
+    fn run(&self, image: &RgbImage, detection: &SharedFaceDetection) -> Result<Vec<f32>, String> {
         let model_path = self.model_path.clone();
         let vector_size = self.vector_size;
         let settings = self.settings.clone();
@@ -364,7 +328,7 @@ impl FaceEmbedder {
                             ))
                             .map_err(|error| error.to_string())
                         } else {
-                            Err(bundle_error)
+                            Err(model_not_available(ModelRole::FaceEmbedding, &bundle_error))
                         }
                     });
                 std::sync::Mutex::new(runner)
@@ -499,9 +463,12 @@ mod tests {
     use image::{ImageBuffer, Rgb};
 
     use super::{
-        receive_face_analysis_result, FaceAnalysisWorkerError, FaceBox, FaceDetector, SharedFaceBox,
+        detect_media_faces, receive_face_analysis_result, store_media_faces, DetectedFace,
+        FaceAnalysisWorkerError, FaceBox, FaceDetector, SharedFaceBox,
     };
     use crate::config::Settings;
+    use crate::storage::qdrant::{QdrantHttpOptions, QdrantImageStore};
+    use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
 
     #[test]
     fn face_detector_reports_missing_model_without_panicking() {
@@ -514,7 +481,88 @@ mod tests {
 
         let error = detector.detect(&image).unwrap_err();
 
-        assert!(error.contains("face detection model is not available"));
+        assert!(error.starts_with("face detection with `"), "{error}");
+        assert!(error.contains("the model is not available"), "{error}");
+        assert!(error.contains("/api/models/face_detection/download"));
+    }
+
+    fn one_frame() -> DecodedMedia {
+        let image = ImageBuffer::from_pixel(8, 8, Rgb([0, 0, 0]));
+        let frame = MediaFrame {
+            image: image.clone(),
+            delay_ms: 1,
+        };
+        DecodedMedia {
+            kind: MediaKind::StaticImage,
+            width: 8,
+            height: 8,
+            frame_count: None,
+            duration_ms: None,
+            poster: image,
+            sampled_frames: vec![frame.clone()],
+            preview_frames: vec![frame],
+            audio_analysis: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_face_models_are_an_error_only_while_face_analysis_is_on() {
+        let missing = std::env::temp_dir().join("missing-face-models");
+        let mut settings = Settings {
+            model_bundle_dir: missing.join("bundles"),
+            face_detection_model_path: missing.join("detector.onnx"),
+            face_embedding_model_path: missing.join("embedder.onnx"),
+            ..Settings::default()
+        };
+
+        let error = detect_media_faces(&settings, &one_frame(), "media", || false)
+            .await
+            .unwrap_err();
+        settings.face_analysis_enabled = false;
+        let switched_off = detect_media_faces(&settings, &one_frame(), "media", || false).await;
+
+        assert!(error.contains("the model is not available"), "{error}");
+        assert_eq!(switched_off, Ok(Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_asked_for_people_is_an_error() {
+        let store = QdrantImageStore::new(
+            "http://127.0.0.1:9".to_string(),
+            "faces".to_string(),
+            2,
+            2,
+            QdrantHttpOptions {
+                request_timeout_ms: 1_000,
+                connect_timeout_ms: 100,
+                retry_attempts: 0,
+                retry_backoff_ms: 10,
+            },
+        );
+        let face = DetectedFace {
+            face_id: "media#face=0-0".to_string(),
+            frame_index: 0,
+            bbox: FaceBox::default(),
+            confidence: 0.9,
+            embedding: vec![1.0, 0.0],
+        };
+
+        let error = store_media_faces(
+            &Settings::default(),
+            &store,
+            vec![face],
+            "media",
+            None,
+            None,
+            || false,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            error.starts_with("could not look up the person of face `media#face=0-0`"),
+            "{error}"
+        );
     }
 
     #[test]

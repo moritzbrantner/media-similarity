@@ -27,9 +27,12 @@ producer identity/config/input hash and independent OCR/transcript confidence.
 All times refer to the complete original video, including later scenes. No
 visual cosine, pHash, OCR, text or speaker scores are combined by this adapter.
 
-Failed OCR is stored as failed coverage with its reason, while independently
-successful scene/visual analysis can still be indexed. Disabled modalities are
-not requested. Untimed transcript segments are retained in existing audio
+A source video whose OCR fails is not indexed: the item is reported as failed with
+the reason, nothing of it is stored, and the next run tries it again, as for every
+other media kind. (Changed on 2026-12-25; until then failed OCR was stored as failed
+coverage and never retried.) A query upload is not stored, so it still shows failed
+OCR coverage with its reason next to its results. Disabled modalities are not
+requested. Untimed transcript segments are retained in existing audio
 metadata but explicitly fail common speech coverage rather than inventing times.
 The UI shows coverage, source-relative evidence and producer details. Older
 payloads may omit the optional field and remain readable.
