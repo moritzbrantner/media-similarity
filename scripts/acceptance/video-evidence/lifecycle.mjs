@@ -27,7 +27,7 @@ const media = (points) =>
   Object.fromEntries(
     points.filter((p) => p.payload.point_kind === "media").map((p) => [p.id, p.payload]),
   );
-async function index(name) {
+async function index(name, expected = "Succeeded") {
   const queued = await api("/api/jobs/index", { data: {} });
   let j;
   for (let n = 0; n < 360; n++) {
@@ -38,7 +38,7 @@ async function index(name) {
     await new Promise((r) => setTimeout(r, 1000));
   }
   await write(name, j);
-  assert.equal(j.status, "Succeeded", JSON.stringify(j));
+  assert.equal(j.status, expected, JSON.stringify(j));
   console.log(name, j.metadata);
   return j;
 }
@@ -105,22 +105,23 @@ if (mode === "face-refresh") {
   console.log(
     "PASS collection rebuild: all media payloads/evidence/IDs and physical face IDs identical; named vectors equal within1e-6",
   );
-} else if (mode === "degrade") {
-  await index("final-degraded-index");
-  const points = await snapshot("final-degraded");
-  const videos = Object.values(media(points)).filter((p) => p.media_kind === "video_scene");
-  assert.equal(videos.length, 2);
-  for (const p of videos) {
-    assert(["unavailable", "failed"].includes(p.video_evidence.ocr_status.state));
-    assert(p.video_evidence.ocr_status.reason.includes("unavailable"));
-    assert.equal(p.video_evidence.speech_status.state, "completed");
-    assert.equal(p.video_evidence.visible_text.length, 0);
-    assert(p.video_evidence.speech.length > 0);
-    console.log(p.filename, p.video_evidence.ocr_status);
+} else if (mode === "failed-ocr") {
+  const before = media(await snapshot("final-before-failed-ocr"));
+  const path = `${root}/sources/${Object.values(before).find((p) => p.media_kind === "video_scene").relative_path.split("#")[0]}`;
+  const now = new Date();
+  await fs.utimes(path, now, now);
+  for (const name of ["final-failed-ocr", "final-failed-ocr-retry"]) {
+    const j = await index(name, "Failed");
+    assert(Number(j.metadata.failed) >= 1);
+    assert(
+      j.logs.some(
+        (log) =>
+          log.message.includes("text recognition with") && log.message.includes("unavailable"),
+      ),
+    );
   }
-  console.log(
-    "PASS real missing OCR executable: explicit failed/unavailable coverage; actual speech retained",
-  );
+  assert.deepEqual(media(await snapshot("final-after-failed-ocr")), before);
+  console.log("PASS real missing OCR executable: item failed, retried, stored records untouched");
 } else {
   throw Error("Unknown mode " + mode);
 }

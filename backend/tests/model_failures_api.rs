@@ -17,7 +17,9 @@ use image_similarity_service::workers::media::visual_embedding::{
 mod support;
 
 use support::harness::TestApp;
-use support::media_fixtures::{has_tool, write_pattern_image, write_test_pdf};
+use support::media_fixtures::{
+    has_tool, write_pattern_image, write_test_pdf, write_two_scene_video,
+};
 
 const FAILURE: &str = "visual embedding with `test-model` failed: out of memory";
 
@@ -183,13 +185,146 @@ async fn switched_off_visual_embedding_is_reported_and_can_be_switched_on_later(
         .await;
     assert!(text.results.is_empty());
 
-    let config = app.get_json("/api/source-config").await;
-    let mut indexing = config["indexing"].clone();
-    indexing["visual_embedding_enabled"] = json!(true);
-    app.put_json("/api/source-config", json!({ "indexing": indexing }))
-        .await;
+    set_indexing_option(&app, "visual_embedding_enabled", true).await;
     assert_eq!(app.index().await.indexed, 2);
 
     let found = app.search_upload("a.png", "image/png", query, None).await;
     assert_eq!(found.results[0].image.filename, "a.png");
+}
+
+#[tokio::test]
+async fn missing_face_models_fail_the_item_until_face_analysis_is_switched_off() {
+    let app = app(0..0, |settings| {
+        let root = settings.source_image_dir.parent().unwrap().to_path_buf();
+        settings.face_analysis_enabled = true;
+        settings.face_detection_model_path = root.join("missing-detector.onnx");
+        settings.face_embedding_model_path = root.join("missing-embedder.onnx");
+    })
+    .await;
+    write_two_images(&app);
+
+    for _ in 0..2 {
+        let failed = app.index().await;
+
+        assert_eq!((failed.indexed, failed.failed), (0, 2));
+        assert!(
+            failed.errors.iter().all(|error| {
+                error.contains("face detection with `")
+                    && error.contains("the model is not available")
+            }),
+            "{:?}",
+            failed.errors
+        );
+        assert!(app.stored_media_payloads().is_empty());
+    }
+
+    set_indexing_option(&app, "face_analysis_enabled", false).await;
+    let switched_off = app.index().await;
+
+    assert_eq!((switched_off.indexed, switched_off.failed), (2, 0));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_text_recognition_fails_the_item_and_is_retried() {
+    let app = app(0..0, |settings| {
+        settings.ocr_enabled = true;
+        settings.ocr_command = ocr_command(settings).to_string_lossy().to_string();
+    })
+    .await;
+    write_pattern_image(&app.source_path("a.png"), 48, 48, [220, 30, 30], [0; 3]);
+
+    let missing = app.index().await;
+    install_ocr_command(&app, "echo 'no language data' >&2; exit 1");
+    let broken = app.index().await;
+
+    assert_eq!((missing.indexed, missing.failed), (0, 1));
+    assert!(
+        missing.errors[0].contains("text recognition with `")
+            && missing.errors[0].contains("the command is unavailable"),
+        "{:?}",
+        missing.errors
+    );
+    assert_eq!((broken.indexed, broken.failed), (0, 1));
+    assert!(
+        broken.errors[0].contains("no language data"),
+        "{:?}",
+        broken.errors
+    );
+    assert!(app.stored_media_payloads().is_empty());
+
+    install_ocr_command(&app, "echo 'total due'");
+    let repaired = app.index().await;
+
+    assert_eq!((repaired.indexed, repaired.failed), (1, 0));
+    assert_eq!(app.stored_media_payloads()[0].ocr_text, "total due");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_image_without_text_is_an_ordinary_result() {
+    let app = app(0..0, |settings| {
+        settings.ocr_enabled = true;
+        settings.ocr_command = ocr_command(settings).to_string_lossy().to_string();
+    })
+    .await;
+    install_ocr_command(&app, "exit 0");
+    write_pattern_image(&app.source_path("a.png"), 48, 48, [220, 30, 30], [0; 3]);
+
+    let indexed = app.index().await;
+    let again = app.index().await;
+
+    assert_eq!((indexed.indexed, indexed.failed), (1, 0));
+    assert_eq!((again.indexed, again.already_indexed), (0, 1));
+    assert!(app.stored_media_payloads()[0].ocr_text.is_empty());
+}
+
+#[tokio::test]
+async fn failed_text_recognition_in_a_video_fails_the_item() {
+    if !has_tool("ffmpeg") {
+        return;
+    }
+    let app = app(0..0, |settings| {
+        settings.ocr_enabled = true;
+        settings.ocr_command = ocr_command(settings).to_string_lossy().to_string();
+        settings.image_extensions.insert(".mp4".to_string());
+    })
+    .await;
+    write_two_scene_video(&app.source_path("clip.mp4"));
+
+    let failed = app.index().await;
+
+    assert_eq!((failed.indexed, failed.failed), (0, 1));
+    assert!(
+        failed.errors[0].contains("text recognition with `"),
+        "{:?}",
+        failed.errors
+    );
+    assert!(app.stored_media_payloads().is_empty());
+
+    set_indexing_option(&app, "ocr_enabled", false).await;
+    let switched_off = app.index().await;
+
+    assert_eq!(switched_off.failed, 0, "{:?}", switched_off.errors);
+    assert_eq!(app.stored_media_payloads()[0].media_kind, "video_scene");
+}
+
+async fn set_indexing_option(app: &TestApp, name: &str, value: bool) {
+    let config = app.get_json("/api/source-config").await;
+    let mut indexing = config["indexing"].clone();
+    indexing[name] = json!(value);
+    app.put_json("/api/source-config", json!({ "indexing": indexing }))
+        .await;
+}
+
+fn ocr_command(settings: &Settings) -> std::path::PathBuf {
+    settings.source_image_dir.parent().unwrap().join("ocr.sh")
+}
+
+#[cfg(unix)]
+fn install_ocr_command(app: &TestApp, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = ocr_command(&app.state.settings);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }

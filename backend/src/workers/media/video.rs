@@ -11,12 +11,12 @@ use video_analysis_ffmpeg::FfmpegVideoSource;
 use video_analysis_split::{build_split_plan, SplitOptions};
 
 use crate::config::Settings;
-use crate::domain::models::{AudioAnalysis, OcrAnalysis, VideoEvidence};
+use crate::domain::models::{AudioAnalysis, EvidenceStatus, OcrAnalysis, VideoEvidence};
 use crate::workers::media::audio::analyze_audio_track_cancellable;
 use crate::workers::media::exposed_source::expose_source_file;
 use crate::workers::media::image_io::image_id_for_uri;
 use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
-use crate::workers::media::video_evidence::analyze_video;
+use crate::workers::media::video_evidence::{analyze_video, AnalyzedVideoScene};
 
 #[derive(Clone, Debug)]
 pub struct DecodedVideoScene {
@@ -114,6 +114,9 @@ pub fn decode_source_video_scenes_cancellable(
     let source_audio_analysis =
         source_video_audio_analysis_cancellable(path, settings, &mut is_cancelled)?;
     let analyzed = analyze_video(path, id_base, source_audio_analysis.as_ref(), settings)?;
+    if let Some(error) = failed_text_recognition(&analyzed, settings) {
+        return Err(error);
+    }
     check_cancelled(&mut is_cancelled)?;
     let scenes = analyzed
         .iter()
@@ -149,6 +152,24 @@ pub fn decode_source_video_scenes_cancellable(
             }
         })
         .collect())
+}
+
+/// Why the text in a source video could not be read. Such a video is not indexed, so that a later
+/// run tries it again; query uploads show the status of the stage instead.
+fn failed_text_recognition(scenes: &[AnalyzedVideoScene], settings: &Settings) -> Option<String> {
+    scenes
+        .iter()
+        .find_map(|scene| match &scene.evidence.ocr_status {
+            EvidenceStatus::Failed { reason } => Some(reason.as_str()),
+            EvidenceStatus::Unavailable => Some("the text recognition stage is unavailable"),
+            EvidenceStatus::NotRequested | EvidenceStatus::Completed => None,
+        })
+        .map(|reason| {
+            format!(
+                "text recognition with `{}` failed: {reason}",
+                settings.ocr_command
+            )
+        })
 }
 
 fn split_source_scenes_cancellable(

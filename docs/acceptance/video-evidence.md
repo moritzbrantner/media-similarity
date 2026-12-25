@@ -43,7 +43,8 @@ Shared conventions resolved to source revision
   full-source/scene playback load; source range requests return HTTP 206.
 - Unchanged reindex returns indexed=0/already_indexed=4 with byte-equivalent
   media payloads. Native restart/reload preserves IDs, evidence and skip state.
-- With a nonexistent OCR executable, native indexing still succeeds. Video OCR
+- (Superseded on 2026-12-25: a failing OCR now fails the item, see ADR 0008.)
+  With a nonexistent OCR executable, native indexing still succeeds. Video OCR
   coverage is `failed` with an explicit unavailable-engine reason, no OCR tracks
   are fabricated, and speech remains completed. The real browser shows the
   failure while transcript queries still return the scenes; readiness identifies

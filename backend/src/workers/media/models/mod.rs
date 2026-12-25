@@ -88,6 +88,28 @@ pub fn role_spec_for_settings(
     }
 }
 
+/// The error of a model that did not deliver: which stage, which model and why.
+pub(crate) fn model_failure(
+    role: ModelRole,
+    settings: &Settings,
+    reason: impl std::fmt::Display,
+) -> String {
+    let stage = role.as_str().replace('_', " ");
+    match role_spec_for_settings(role, settings) {
+        Ok(spec) => format!("{stage} with `{}` failed: {reason}", spec.name),
+        Err(_) => format!("{stage} failed: {reason}"),
+    }
+}
+
+/// The reason given when the files of a model are missing or unusable.
+pub(crate) fn model_not_available(role: ModelRole, bundle_error: &str) -> String {
+    format!(
+        "the model is not available ({bundle_error}); download it in the Models panel or with \
+         POST /api/models/{}/download",
+        role.as_str()
+    )
+}
+
 pub fn visual_embedding_spec() -> HuggingFaceModelSpec {
     ImageEmbeddingPreset::XenovaClipVitBasePatch32Onnx.model_spec()
 }

@@ -553,8 +553,6 @@ mod tests {
             },
             confidence: 1.0,
             embedding,
-            person_id: None,
-            person_label: None,
         }
     }
 

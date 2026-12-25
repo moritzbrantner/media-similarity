@@ -21,15 +21,16 @@ pub async fn assign_person(
     settings: &Settings,
     face_id: &str,
     embedding: Vec<f32>,
-) -> PersonAssignment {
+) -> Result<PersonAssignment, String> {
     let matches = store
         .search_faces(embedding, 20)
         .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "face vector search failed; creating a new person cluster");
-            Vec::new()
-        });
-    assign_person_from_matches(settings.face_cluster_threshold, face_id, &matches)
+        .map_err(|error| format!("could not look up the person of face `{face_id}`: {error}"))?;
+    Ok(assign_person_from_matches(
+        settings.face_cluster_threshold,
+        face_id,
+        &matches,
+    ))
 }
 
 pub fn assign_person_from_matches(

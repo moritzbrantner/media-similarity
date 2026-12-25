@@ -10,9 +10,14 @@ use std::time::Duration;
 use crate::config::Settings;
 use crate::workers::media::embedder::ImageEmbedder;
 use crate::workers::media::media::MediaFrame;
-use crate::workers::media::models::{load_role_bundle, ModelRole};
+use crate::workers::media::models::{load_role_bundle, model_not_available, ModelRole};
 
 const ONNX_EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Loading the ONNX Runtime library can hang when it is missing, so a timeout points there too.
+pub(crate) const ONNX_TIMEOUT_HINT: &str =
+    "if this happens every time, check that the ONNX Runtime library is installed or named in \
+     ORT_DYLIB_PATH";
 
 /// Every error of this stage starts with these words, so callers can recognise it.
 pub const VISUAL_EMBEDDING_STAGE: &str = "visual embedding";
@@ -139,9 +144,9 @@ impl OnnxVisualEmbedder {
                 )
             }
             Err(bundle_error) => {
-                return Err(format!(
-                    "the model is not available ({bundle_error}); download it in the Models panel \
-                     or with POST /api/models/visual_embedding/download"
+                return Err(model_not_available(
+                    ModelRole::VisualEmbedding,
+                    &bundle_error,
                 ))
             }
         };
@@ -274,10 +279,8 @@ where
     });
     match receiver.recv_timeout(timeout) {
         Ok(output) => Ok(output),
-        // Loading the ONNX Runtime library can hang when it is missing, so point there as well.
         Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-            "timed out after {} seconds; if this happens every time, check that the ONNX Runtime \
-             library is installed or named in ORT_DYLIB_PATH",
+            "timed out after {} seconds; {ONNX_TIMEOUT_HINT}",
             timeout.as_secs()
         )),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err("ended without a result".to_string()),

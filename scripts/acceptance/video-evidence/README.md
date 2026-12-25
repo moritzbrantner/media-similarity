@@ -36,14 +36,14 @@ bun "$ACCEPTANCE_SCRIPTS/query-invariants.mjs"
 bun "$ACCEPTANCE_SCRIPTS/playback.mjs"
 # Stop native process; restart start-app.sh with:
 # ACCEPTANCE_OCR_COMMAND="$ACCEPTANCE_ROOT/nonexistent-tesseract"
-bun "$ACCEPTANCE_SCRIPTS/lifecycle.mjs" degrade
-bun "$ACCEPTANCE_SCRIPTS/ui-degraded.mjs"
+bun "$ACCEPTANCE_SCRIPTS/lifecycle.mjs" failed-ocr
+bun "$ACCEPTANCE_SCRIPTS/ui-failed-ocr.mjs"
 # Stop owned native process; trigger the Compose owner's trap:
 touch "$ACCEPTANCE_ROOT/stop"
 ```
 
-The missing-engine contract accepts failed OR unavailable coverage with an explicit unavailable reason, empty OCR tracks, surviving completed speech, and visible browser diagnostics. It must not be mistaken for completed analysis finding no text. This reflects the approved issue contract; the exercised adapter reports failed because its command wrapper starts but the underlying engine is absent.
+With a missing OCR engine, indexing a changed video must fail with a message that names the stage and the engine, leave the stored records untouched and try the video again on the next run. The browser must show that failure in the jobs panel. (These two checks replaced the former degraded-coverage checks on 2026-12-25 and have not been run against the native stack yet.)
 
 Artifacts go under ACCEPTANCE_ROOT. Rebuild compares every media payload/evidence/identity and all named vectors within1e-6, including the physical UUID face point. The source-time assertion checks OCR observations in both [0,6) and [6,11), one text contribution per scene from four real observations, actual source SHA-256, scene relations, speech receipts/source times, and served artifacts.
 
-Executed evidence is recorded separately in the task's acceptance note. The original full browser run passed nonface paths before the final storage-only repair, then the final artifact passed the independent face/album journey, reload, full collection rebuild, source evidence, filters, playback, and missing-engine checks. Parameterization does not imply a fresh full suite execution. The portable degraded UI/query drivers were additionally rerun against the actual final disposable service.
+Executed evidence is recorded separately in the task's acceptance note. The original full browser run passed nonface paths before the final storage-only repair, then the final artifact passed the independent face/album journey, reload, full collection rebuild, source evidence, filters, playback, and missing-engine checks. Parameterization does not imply a fresh full suite execution. The portable degraded UI/query drivers (since replaced) were additionally rerun against the actual final disposable service.

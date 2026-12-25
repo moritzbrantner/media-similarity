@@ -34,10 +34,7 @@ impl ImageIndexer {
         for (index, page) in pdf.pages.iter().enumerate() {
             recorder.current_part("pdf_page", index, total_pages);
             recorder.check_cancelled()?;
-            let page_ocr = extract_media_ocr(&page.media, &settings).unwrap_or_else(|error| {
-                tracing::warn!(%error, "PDF page OCR extraction failed");
-                Default::default()
-            });
+            let page_ocr = extract_media_ocr(&page.media, &settings)?;
             let merged_text = merge_pdf_text(&page.embedded_text, &page_ocr.text);
             if !merged_text.is_empty() {
                 page_texts.push(merged_text.clone());
@@ -62,12 +59,14 @@ impl ImageIndexer {
                 source_image,
                 &page.media,
                 &settings,
-                PayloadBuildOptions::new(&face_analysis)
-                    .with_pdf_context(&page_context)
-                    .with_ocr(OcrAnalysis {
+                PayloadBuildOptions::new(
+                    &face_analysis,
+                    OcrAnalysis {
                         text: merged_text,
                         frames: page_ocr.frames,
-                    }),
+                    },
+                )
+                .with_pdf_context(&page_context),
             )?;
             let vector = self.embed_media(&page.media, &settings, recorder).await?;
             points.push((payload, vector));
@@ -97,12 +96,14 @@ impl ImageIndexer {
             source_image,
             &pdf.document_media,
             &settings,
-            PayloadBuildOptions::new(&face_analysis)
-                .with_pdf_context(&document_context)
-                .with_ocr(OcrAnalysis {
+            PayloadBuildOptions::new(
+                &face_analysis,
+                OcrAnalysis {
                     text: document_text,
                     frames: Vec::new(),
-                }),
+                },
+            )
+            .with_pdf_context(&document_context),
         )?;
         let vector = self
             .embed_media(&pdf.document_media, &settings, recorder)
