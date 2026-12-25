@@ -117,16 +117,7 @@ export function ResultCard({
           ) : null}
           <PdfPageMetric image={image} />
           {speechStatus ? (
-            <Metric
-              label="Speech"
-              value={
-                speechStatus === "completed"
-                  ? image.audio_analysis?.speech_detected
-                    ? "Detected"
-                    : "Not detected"
-                  : "Switched off"
-              }
-            />
+            <Metric label="Speech" value={speechLabel(speechStatus, image.audio_analysis)} />
           ) : null}
           {image.audio_analysis && speechStatus === "completed" ? (
             <Metric label="Speech ratio" value={formatPercent(image.audio_analysis.speech_ratio)} />
@@ -205,6 +196,17 @@ export function ResultCard({
       </div>
     </article>
   );
+}
+
+function speechLabel(
+  status: string,
+  audio: ResultCardData["image"]["audio_analysis"],
+): "Detected" | "Not detected" | "Switched off" {
+  if (status !== "completed") {
+    return "Switched off";
+  }
+
+  return audio?.speech_detected ? "Detected" : "Not detected";
 }
 
 function PdfPageMetric({ image }: { image: ResultCardData["image"] }) {
