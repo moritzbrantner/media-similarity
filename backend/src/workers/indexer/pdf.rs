@@ -27,7 +27,7 @@ impl ImageIndexer {
             .await?;
         let document_id_base = format!("{}#document", source_image.id_base);
         let document_id = image_id_for_uri(&document_id_base);
-        let mut outcome = IndexOneOutcome::default();
+        let mut points = Vec::new();
         let mut page_texts = Vec::new();
 
         let total_pages = pdf.pages.len();
@@ -70,12 +70,11 @@ impl ImageIndexer {
                     }),
             )?;
             let vector = self.embed_media(&page.media, &settings, recorder).await?;
-            self.commit_point(&payload, vector, recorder).await?;
-            outcome.insert(payload.id);
+            points.push((payload, vector));
         }
 
         if !workflow.processor_enabled("pdf.build_document_summary") {
-            return Ok(outcome);
+            return self.commit_points(points, recorder).await;
         }
 
         recorder.current_part("pdf_document", 0, 1);
@@ -108,9 +107,7 @@ impl ImageIndexer {
         let vector = self
             .embed_media(&pdf.document_media, &settings, recorder)
             .await?;
-        self.commit_point(&payload, vector, recorder).await?;
-        outcome.insert(payload.id);
-
-        Ok(outcome)
+        points.push((payload, vector));
+        self.commit_points(points, recorder).await
     }
 }

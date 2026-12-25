@@ -1,5 +1,8 @@
 # Image Similarity Investigation
 
+> Historical record. The colour fallback described here was removed in December 2026: a failing visual
+> model is now reported as an error.
+
 ## Executive Summary
 
 The observed bad face-photo matches are consistent with two separate issues in the current design:

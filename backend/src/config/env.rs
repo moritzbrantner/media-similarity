@@ -73,10 +73,9 @@ impl Settings {
                 "VISUAL_EMBEDDING_ENABLED",
                 defaults.visual_embedding_enabled,
             )?,
-            visual_embedding_backend: string_var(
-                "VISUAL_EMBEDDING_BACKEND",
+            visual_embedding_backend: visual_embedding_backend_var(
                 defaults.visual_embedding_backend,
-            ),
+            )?,
             visual_embedding_model_path: path_var(
                 "VISUAL_EMBEDDING_MODEL_PATH",
                 defaults.visual_embedding_model_path,
@@ -283,6 +282,16 @@ fn bind_addr_var(default: SocketAddr) -> Result<SocketAddr, String> {
         }),
         None => Ok(default),
     }
+}
+
+fn visual_embedding_backend_var(default: String) -> Result<String, String> {
+    let value = string_var("VISUAL_EMBEDDING_BACKEND", default);
+    if value.trim().eq_ignore_ascii_case("onnx") {
+        return Ok("onnx".to_string());
+    }
+    Err(format!(
+        "VISUAL_EMBEDDING_BACKEND must be `onnx`, got `{value}`; set VISUAL_EMBEDDING_ENABLED=false to run without visual embeddings"
+    ))
 }
 
 fn audio_transcription_model_var(default: String) -> String {

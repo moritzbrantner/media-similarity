@@ -6,6 +6,7 @@ use image_similarity_service::api::AppState;
 use image_similarity_service::app::build_app_router;
 use image_similarity_service::config::{MetadataFilterProvider, Settings};
 use image_similarity_service::domain::models::{IndexResponse, SearchResponse};
+use image_similarity_service::workers::media::visual_embedding::LegacyColorEmbedder;
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
@@ -30,7 +31,13 @@ impl NativeApi {
         settings.frontend_serving_enabled = browser_enabled();
         fs::create_dir_all(&settings.thumbnail_dir).unwrap();
         fs::create_dir_all(&settings.upload_dir).unwrap();
-        let state = Arc::new(AppState::new(settings.clone()));
+        let state = Arc::new(AppState::with_embedder(
+            settings.clone(),
+            Arc::new(LegacyColorEmbedder::new(
+                "test-colors",
+                settings.visual_embedding_vector_size,
+            )),
+        ));
         let app = build_app_router(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../frontend/dist"),
             state,
@@ -215,7 +222,6 @@ async fn qdrant_smoke_metadata_providers_match_real_qdrant_through_update_remove
         voice_registry_path: root.path().join("voices.json"),
         processing_workflows_file: root.path().join("workflows.json"),
         model_bundle_dir: root.path().join("models"),
-        visual_embedding_backend: "legacy".into(),
         visual_embedding_vector_size: 32,
         face_embedding_vector_size: 32,
         default_search_limit: 10,

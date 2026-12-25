@@ -4,8 +4,7 @@ use image_analysis_embeddings::{ImageEmbedderBackend, OnnxImageEmbedder};
 use model_runtime::{ModelBundle, ModelBundleFile, ModelBundleManifest, ModelTask};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::config::Settings;
@@ -15,17 +14,28 @@ use crate::workers::media::models::{load_role_bundle, ModelRole};
 
 const ONNX_EMBEDDING_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Every error of this stage starts with these words, so callers can recognise it.
+pub const VISUAL_EMBEDDING_STAGE: &str = "visual embedding";
+
+/// The error for work that needs visual vectors while the stage is switched off.
+pub fn visual_embedding_switched_off() -> String {
+    format!(
+        "{VISUAL_EMBEDDING_STAGE} is switched off, so media cannot be compared by appearance; \
+         switch it on with VISUAL_EMBEDDING_ENABLED or in the Models panel"
+    )
+}
+
 pub trait VisualEmbeddingBackend: Send + Sync {
     fn model_name(&self) -> &str;
     fn vector_size(&self) -> usize;
-    fn is_degraded(&self) -> bool {
-        false
-    }
     fn embed_image(&self, image: &RgbImage) -> Result<Vec<f32>, String>;
 
     fn embed_media(&self, frames: &[MediaFrame], motion_weight: f32) -> Result<Vec<f32>, String> {
         if frames.is_empty() {
-            return Ok(vec![0.0; self.vector_size()]);
+            return Err(format!(
+                "{VISUAL_EMBEDDING_STAGE} with `{}` failed: there is no frame to embed",
+                self.model_name()
+            ));
         }
         if frames.len() == 1 {
             return self.embed_image(&frames[0].image);
@@ -59,6 +69,8 @@ pub trait VisualEmbeddingBackend: Send + Sync {
     }
 }
 
+/// Colour statistics instead of a model. Only diagnostics, benchmarks and tests may use it for
+/// whole results; the service never puts it in the place of the configured model.
 #[derive(Clone, Debug)]
 pub struct LegacyColorEmbedder {
     model_name: String,
@@ -86,10 +98,6 @@ impl VisualEmbeddingBackend for LegacyColorEmbedder {
         self.vector_size
     }
 
-    fn is_degraded(&self) -> bool {
-        true
-    }
-
     fn embed_image(&self, image: &RgbImage) -> Result<Vec<f32>, String> {
         Ok(self.inner.encode(image))
     }
@@ -99,75 +107,64 @@ impl VisualEmbeddingBackend for LegacyColorEmbedder {
     }
 }
 
-#[derive(Debug)]
+type VisualRunner = OnnxImageEmbedder<runtime_onnx::OnnxSession>;
+
+/// The configured ONNX model. It is loaded on first use; a failed load is tried again on the
+/// next call, so a model that is downloaded or repaired later works without a restart.
 pub struct OnnxVisualEmbedder {
     model_name: String,
-    model_path: std::path::PathBuf,
-    preprocessor_path: std::path::PathBuf,
-    vector_size: usize,
     settings: Settings,
-    runner: std::sync::OnceLock<
-        std::sync::Mutex<Result<OnnxImageEmbedder<runtime_onnx::OnnxSession>, String>>,
-    >,
+    runner: Mutex<Option<VisualRunner>>,
 }
 
 impl OnnxVisualEmbedder {
     pub fn new(settings: &Settings) -> Self {
         Self {
             model_name: settings.clip_model_name.clone(),
-            model_path: settings.visual_embedding_model_path.clone(),
-            preprocessor_path: settings.visual_embedding_preprocessor_path.clone(),
-            vector_size: settings.visual_embedding_vector_size,
             settings: settings.clone(),
-            runner: std::sync::OnceLock::new(),
+            runner: Mutex::new(None),
         }
     }
 
-    pub fn is_available(&self) -> bool {
-        load_role_bundle(ModelRole::VisualEmbedding, &self.settings).is_ok()
-            || (self.model_path.is_file() && self.preprocessor_path.is_file())
+    fn load_runner(&self) -> Result<VisualRunner, String> {
+        let model_path = &self.settings.visual_embedding_model_path;
+        let preprocessor_path = &self.settings.visual_embedding_preprocessor_path;
+        let bundle = match load_role_bundle(ModelRole::VisualEmbedding, &self.settings) {
+            Ok(bundle) => bundle,
+            Err(_) if model_path.is_file() && preprocessor_path.is_file() => {
+                legacy_visual_embedding_bundle(
+                    model_path,
+                    preprocessor_path,
+                    self.settings.visual_embedding_vector_size,
+                )
+            }
+            Err(bundle_error) => {
+                return Err(format!(
+                    "the model is not available ({bundle_error}); download it in the Models panel \
+                     or with POST /api/models/visual_embedding/download"
+                ))
+            }
+        };
+        OnnxImageEmbedder::from_bundle(bundle)
+            .map_err(|error| format!("the model could not be loaded: {error}"))
     }
 
-    fn unavailable_error(&self) -> String {
-        format!(
-            "visual ONNX model is not available: expected model at {} and preprocessor at {}",
-            self.model_path.display(),
-            self.preprocessor_path.display()
-        )
-    }
-
-    fn runner(
-        &self,
-    ) -> Result<
-        std::sync::MutexGuard<'_, Result<OnnxImageEmbedder<runtime_onnx::OnnxSession>, String>>,
-        String,
-    > {
-        let model_path = self.model_path.clone();
-        let preprocessor_path = self.preprocessor_path.clone();
-        let vector_size = self.vector_size;
-        let settings = self.settings.clone();
-        self.runner
-            .get_or_init(|| {
-                let runner = load_role_bundle(ModelRole::VisualEmbedding, &settings)
-                    .and_then(|bundle| {
-                        OnnxImageEmbedder::from_bundle(bundle).map_err(|error| error.to_string())
-                    })
-                    .or_else(|bundle_error| {
-                        if model_path.is_file() && preprocessor_path.is_file() {
-                            OnnxImageEmbedder::from_bundle(legacy_visual_embedding_bundle(
-                                &model_path,
-                                &preprocessor_path,
-                                vector_size,
-                            ))
-                            .map_err(|error| error.to_string())
-                        } else {
-                            Err(bundle_error)
-                        }
-                    });
-                std::sync::Mutex::new(runner)
-            })
+    fn run(&self, image: &RgbImage) -> Result<Vec<f32>, String> {
+        let view = rgb_image_view(image)?;
+        let mut runner = self
+            .runner
             .lock()
-            .map_err(|_| "visual ONNX runner mutex was poisoned".to_string())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut loaded = match runner.take() {
+            Some(loaded) => loaded,
+            None => self.load_runner()?,
+        };
+        // Taken out while it runs: after a panic the next call loads a fresh session.
+        let embedding = loaded.embed_image(&view);
+        *runner = Some(loaded);
+        embedding
+            .map(|embedding| embedding.vector)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -177,135 +174,90 @@ impl VisualEmbeddingBackend for OnnxVisualEmbedder {
     }
 
     fn vector_size(&self) -> usize {
-        self.vector_size
+        self.settings.visual_embedding_vector_size
     }
 
     fn embed_image(&self, image: &RgbImage) -> Result<Vec<f32>, String> {
-        if !self.is_available() {
-            return Err(self.unavailable_error());
-        }
-
-        let mut runner = self.runner()?;
-        let runner = runner.as_mut().map_err(|error| error.clone())?;
-        let view = rgb_image_view(image)?;
-        runner
-            .embed_image(&view)
-            .map(|embedding| embedding.vector)
-            .map_err(|error| error.to_string())
-    }
-}
-
-pub struct FallbackVisualEmbedder {
-    primary: Arc<OnnxVisualEmbedder>,
-    fallback: LegacyColorEmbedder,
-    primary_disabled: AtomicBool,
-    primary_timeout: Duration,
-}
-
-impl FallbackVisualEmbedder {
-    pub fn new(settings: &Settings) -> Self {
-        Self {
-            primary: Arc::new(OnnxVisualEmbedder::new(settings)),
-            fallback: LegacyColorEmbedder::new(
-                format!("legacy-fallback:{}", settings.clip_model_name),
-                settings.visual_embedding_vector_size,
-            ),
-            primary_disabled: AtomicBool::new(false),
-            primary_timeout: ONNX_EMBEDDING_TIMEOUT,
-        }
-    }
-
-    #[cfg(test)]
-    fn with_timeout(settings: &Settings, timeout: Duration) -> Self {
-        Self {
-            primary: Arc::new(OnnxVisualEmbedder::new(settings)),
-            fallback: LegacyColorEmbedder::new(
-                format!("legacy-fallback:{}", settings.clip_model_name),
-                settings.visual_embedding_vector_size,
-            ),
-            primary_disabled: AtomicBool::new(false),
-            primary_timeout: timeout,
-        }
-    }
-
-    fn primary_embed_image(&self, image: &RgbImage) -> Result<Vec<f32>, String> {
-        if self.primary_disabled.load(Ordering::Relaxed) {
-            return Err("visual ONNX embedding is disabled after an earlier failure".to_string());
-        }
-        let primary = self.primary.clone();
-        let image = image.clone();
-        run_with_timeout(self.primary_timeout, move || primary.embed_image(&image)).inspect_err(
-            |error| {
-                if error.contains("timed out") {
-                    self.primary_disabled.store(true, Ordering::Relaxed);
-                }
-            },
-        )?
-    }
-
-    fn primary_embed_media(
-        &self,
-        frames: &[MediaFrame],
-        motion_weight: f32,
-    ) -> Result<Vec<f32>, String> {
-        if self.primary_disabled.load(Ordering::Relaxed) {
-            return Err("visual ONNX embedding is disabled after an earlier failure".to_string());
-        }
-        let primary = self.primary.clone();
-        let frames = frames.to_vec();
-        run_with_timeout(self.primary_timeout, move || {
-            primary.embed_media(&frames, motion_weight)
+        self.run(image).map_err(|reason| {
+            format!(
+                "{VISUAL_EMBEDDING_STAGE} with `{}` failed: {reason}",
+                self.model_name
+            )
         })
-        .inspect_err(|error| {
-            if error.contains("timed out") {
-                self.primary_disabled.store(true, Ordering::Relaxed);
-            }
+    }
+}
+
+/// Limits how long callers wait for a model. A call that exceeds the limit cannot be stopped, so
+/// calls made while it still runs fail at once instead of queueing behind it.
+pub struct TimeLimitedVisualEmbedder<E> {
+    inner: Arc<E>,
+    timeout: Duration,
+    overdue: Mutex<Weak<()>>,
+}
+
+impl<E: VisualEmbeddingBackend + 'static> TimeLimitedVisualEmbedder<E> {
+    pub fn new(inner: E, timeout: Duration) -> Self {
+        Self {
+            inner: Arc::new(inner),
+            timeout,
+            overdue: Mutex::new(Weak::new()),
+        }
+    }
+
+    fn run(
+        &self,
+        work: impl FnOnce(&E) -> Result<Vec<f32>, String> + Send + 'static,
+    ) -> Result<Vec<f32>, String> {
+        let failure = |reason: String| {
+            format!(
+                "{VISUAL_EMBEDDING_STAGE} with `{}` failed: {reason}",
+                self.inner.model_name()
+            )
+        };
+        if self.overdue().upgrade().is_some() {
+            return Err(failure(format!(
+                "an earlier call that took longer than {} seconds is still running",
+                self.timeout.as_secs()
+            )));
+        }
+
+        let running = Arc::new(());
+        let still_running = Arc::downgrade(&running);
+        let inner = self.inner.clone();
+        run_with_timeout(self.timeout, move || {
+            let _running = running;
+            work(&inner)
+        })
+        .map_err(|error| {
+            *self.overdue() = still_running;
+            failure(error)
         })?
     }
+
+    fn overdue(&self) -> std::sync::MutexGuard<'_, Weak<()>> {
+        self.overdue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
-impl VisualEmbeddingBackend for FallbackVisualEmbedder {
+impl<E: VisualEmbeddingBackend + 'static> VisualEmbeddingBackend for TimeLimitedVisualEmbedder<E> {
     fn model_name(&self) -> &str {
-        if self.is_degraded() {
-            self.fallback.model_name()
-        } else {
-            self.primary.model_name()
-        }
+        self.inner.model_name()
     }
 
     fn vector_size(&self) -> usize {
-        self.primary.vector_size()
-    }
-
-    fn is_degraded(&self) -> bool {
-        self.primary_disabled.load(Ordering::Relaxed) || !self.primary.is_available()
+        self.inner.vector_size()
     }
 
     fn embed_image(&self, image: &RgbImage) -> Result<Vec<f32>, String> {
-        match self.primary_embed_image(image) {
-            Ok(vector) => Ok(vector),
-            Err(error) => {
-                self.primary_disabled.store(true, Ordering::Relaxed);
-                tracing::warn!(%error, "falling back to legacy visual embedding");
-                self.fallback.embed_image(image)
-            }
-        }
+        let image = image.clone();
+        self.run(move |inner| inner.embed_image(&image))
     }
 
     fn embed_media(&self, frames: &[MediaFrame], motion_weight: f32) -> Result<Vec<f32>, String> {
-        if frames.len() == 1 {
-            return self.embed_image(&frames[0].image);
-        }
-        if self.primary_disabled.load(Ordering::Relaxed) {
-            return self.fallback.embed_media(frames, motion_weight);
-        }
-
-        self.primary_embed_media(frames, motion_weight)
-            .or_else(|error| {
-                self.primary_disabled.store(true, Ordering::Relaxed);
-                tracing::warn!(%error, "falling back to legacy visual media embedding");
-                self.fallback.embed_media(frames, motion_weight)
-            })
+        let frames = frames.to_vec();
+        self.run(move |inner| inner.embed_media(&frames, motion_weight))
     }
 }
 
@@ -322,29 +274,23 @@ where
     });
     match receiver.recv_timeout(timeout) {
         Ok(output) => Ok(output),
+        // Loading the ONNX Runtime library can hang when it is missing, so point there as well.
         Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-            "visual ONNX embedding timed out after {} seconds",
+            "timed out after {} seconds; if this happens every time, check that the ONNX Runtime \
+             library is installed or named in ORT_DYLIB_PATH",
             timeout.as_secs()
         )),
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            Err("visual ONNX embedding ended without a result".to_string())
-        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err("ended without a result".to_string()),
     }
 }
 
-pub fn build_visual_embedder(settings: &Settings) -> std::sync::Arc<dyn VisualEmbeddingBackend> {
-    if settings.visual_embedding_enabled
-        && settings
-            .visual_embedding_backend
-            .eq_ignore_ascii_case("onnx")
-    {
-        std::sync::Arc::new(FallbackVisualEmbedder::new(settings))
-    } else {
-        std::sync::Arc::new(LegacyColorEmbedder::new(
-            "legacy-disabled",
-            settings.visual_embedding_vector_size,
-        ))
-    }
+/// The embedder of the running service. Whether it is used is decided per run or query from
+/// `visual_embedding_enabled`, because the Models panel can switch it at any time.
+pub fn build_visual_embedder(settings: &Settings) -> Arc<dyn VisualEmbeddingBackend> {
+    Arc::new(TimeLimitedVisualEmbedder::new(
+        OnnxVisualEmbedder::new(settings),
+        ONNX_EMBEDDING_TIMEOUT,
+    ))
 }
 
 fn normalize(vector: &mut [f32]) {
@@ -434,14 +380,27 @@ fn bundle_file(remote_path: &str, local_path: &Path) -> ModelBundleFile {
 mod tests {
     use image::{ImageBuffer, Rgb};
 
-    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::{
-        build_visual_embedder, run_with_timeout, FallbackVisualEmbedder, LegacyColorEmbedder,
-        OnnxVisualEmbedder, VisualEmbeddingBackend,
+        build_visual_embedder, run_with_timeout, LegacyColorEmbedder, OnnxVisualEmbedder,
+        TimeLimitedVisualEmbedder, VisualEmbeddingBackend,
     };
     use crate::config::Settings;
+
+    fn settings_without_model() -> Settings {
+        let missing = std::env::temp_dir().join("missing-visual-embedding-model");
+        Settings {
+            clip_model_name: "test-clip".to_string(),
+            model_bundle_dir: missing.join("bundles"),
+            visual_embedding_model_path: missing.join("model.onnx"),
+            visual_embedding_preprocessor_path: missing.join("preprocessor.json"),
+            visual_embedding_vector_size: 16,
+            ..Settings::default()
+        }
+    }
 
     #[test]
     fn legacy_color_embedder_returns_normalized_vectors() {
@@ -456,56 +415,95 @@ mod tests {
     }
 
     #[test]
-    fn onnx_visual_embedder_reports_missing_model_files() {
-        let settings = Settings {
-            visual_embedding_model_path: std::env::temp_dir().join("missing-clip-model.onnx"),
-            visual_embedding_preprocessor_path: std::env::temp_dir()
-                .join("missing-preprocessor-config.json"),
-            visual_embedding_vector_size: 16,
-            ..Settings::default()
-        };
+    fn a_missing_model_is_an_error_that_names_it() {
         let image = ImageBuffer::from_pixel(4, 4, Rgb([10, 20, 30]));
-        let embedder = OnnxVisualEmbedder::new(&settings);
+        let embedder = build_visual_embedder(&settings_without_model());
 
         let error = embedder.embed_image(&image).unwrap_err();
 
-        assert!(error.contains("visual ONNX model is not available"));
+        assert!(error.starts_with("visual embedding with `test-clip` failed"));
+        assert!(error.contains("the model is not available"), "{error}");
+        assert!(error.contains("/api/models/visual_embedding/download"));
     }
 
     #[test]
-    fn build_visual_embedder_falls_back_when_onnx_model_is_unavailable() {
+    fn a_failed_load_is_tried_again_with_the_files_that_exist_then() {
+        let root = std::env::temp_dir().join(format!("visual-model-{}", uuid::Uuid::new_v4()));
         let settings = Settings {
-            visual_embedding_model_path: std::env::temp_dir().join("missing-clip-model.onnx"),
-            visual_embedding_preprocessor_path: std::env::temp_dir()
-                .join("missing-preprocessor-config.json"),
-            visual_embedding_vector_size: 16,
-            ..Settings::default()
+            visual_embedding_model_path: root.join("model.onnx"),
+            visual_embedding_preprocessor_path: root.join("preprocessor.json"),
+            ..settings_without_model()
         };
         let image = ImageBuffer::from_pixel(4, 4, Rgb([10, 20, 30]));
-        let embedder = build_visual_embedder(&settings);
+        let embedder = OnnxVisualEmbedder::new(&settings);
+        let missing = embedder.embed_image(&image).unwrap_err();
 
-        let vector = embedder.embed_image(&image).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("model.onnx"), b"not a model").unwrap();
+        std::fs::write(root.join("preprocessor.json"), b"not json").unwrap();
+        let corrupt = embedder.embed_image(&image).unwrap_err();
+        std::fs::remove_dir_all(&root).unwrap();
 
-        assert_eq!(vector.len(), 16);
+        assert!(missing.contains("the model is not available"), "{missing}");
+        assert!(corrupt.contains("could not be loaded"), "{corrupt}");
     }
 
     #[test]
-    fn fallback_visual_embedder_uses_legacy_after_primary_timeout() {
-        let settings = Settings {
-            visual_embedding_model_path: std::env::temp_dir().join("missing-clip-model.onnx"),
-            visual_embedding_preprocessor_path: std::env::temp_dir()
-                .join("missing-preprocessor-config.json"),
-            visual_embedding_vector_size: 16,
-            ..Settings::default()
-        };
-        let embedder = FallbackVisualEmbedder::with_timeout(&settings, Duration::from_millis(1));
-        embedder.primary_disabled.store(true, Ordering::Relaxed);
+    fn media_without_frames_is_an_error() {
+        let error = OnnxVisualEmbedder::new(&settings_without_model())
+            .embed_media(&[], 0.2)
+            .unwrap_err();
+
+        assert!(error.contains("no frame to embed"), "{error}");
+    }
+
+    /// Answers a call only when the test says so.
+    struct HeldEmbedder {
+        release: Mutex<Receiver<()>>,
+        finished: Sender<()>,
+    }
+
+    impl VisualEmbeddingBackend for HeldEmbedder {
+        fn model_name(&self) -> &str {
+            "held"
+        }
+
+        fn vector_size(&self) -> usize {
+            1
+        }
+
+        fn embed_image(&self, _image: &image::RgbImage) -> Result<Vec<f32>, String> {
+            self.release.lock().unwrap().recv().unwrap();
+            self.finished.send(()).unwrap();
+            Ok(vec![1.0])
+        }
+    }
+
+    #[test]
+    fn an_overdue_call_fails_later_calls_only_while_it_runs() {
+        let (release, held) = channel();
+        let (finished, has_finished) = channel();
+        let embedder = TimeLimitedVisualEmbedder::new(
+            HeldEmbedder {
+                release: Mutex::new(held),
+                finished,
+            },
+            Duration::from_secs(2),
+        );
         let image = ImageBuffer::from_pixel(4, 4, Rgb([10, 20, 30]));
 
-        let vector = embedder.embed_image(&image).unwrap();
+        let overdue = embedder.embed_image(&image).unwrap_err();
+        let blocked = embedder.embed_image(&image).unwrap_err();
+        release.send(()).unwrap();
+        has_finished.recv().unwrap();
+        while embedder.overdue().upgrade().is_some() {
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
 
-        assert_eq!(vector.len(), 16);
-        assert!(embedder.model_name().starts_with("legacy-fallback:"));
+        assert!(overdue.contains("`held` failed: timed out"), "{overdue}");
+        assert!(blocked.contains("is still running"), "{blocked}");
+        assert_eq!(embedder.embed_image(&image).unwrap(), vec![1.0]);
     }
 
     #[test]

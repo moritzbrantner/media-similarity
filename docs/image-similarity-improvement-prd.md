@@ -1,5 +1,8 @@
 # Image Similarity Improvement PRD
 
+> Historical record. The colour fallback described here was removed in December 2026: a failing visual
+> model is now reported as an error.
+
 ## Problem Statement
 
 Media upload search currently mixes two different user intents: finding the same person across photos and finding broadly similar visual/contextual media. The current ordinary search path always embeds sampled full frames into the `visual` vector and ranks by Qdrant vector score with only a pHash near-duplicate boost.

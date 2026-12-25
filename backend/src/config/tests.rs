@@ -119,6 +119,24 @@ fn legacy_audio_transcription_model_env_is_still_accepted() {
 }
 
 #[test]
+fn only_the_onnx_visual_embedding_backend_is_accepted() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let load = |backend| {
+        let _env = EnvGuard::set([
+            ("VISUAL_EMBEDDING_BACKEND", Some(backend)),
+            ("IMAGE_SOURCES", Some("/images")),
+            ("MEDIA_SOURCES_FILE", None),
+            ("MEDIA_SOURCES_SEED_FILE", None),
+        ]);
+        Settings::from_env()
+    };
+
+    assert_eq!(load("ONNX").unwrap().visual_embedding_backend, "onnx");
+    let error = load("legacy").unwrap_err();
+    assert!(error.contains("VISUAL_EMBEDDING_BACKEND must be `onnx`, got `legacy`"));
+}
+
+#[test]
 fn default_pdf_extensions_include_pdf() {
     assert!(Settings::default().pdf_extensions.contains(".pdf"));
 }

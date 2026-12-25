@@ -214,7 +214,6 @@ async fn indexing_app() -> TestApp {
     TestApp::new(|settings| {
         settings.image_extensions = parse_extensions(".jpg,.png").unwrap();
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;

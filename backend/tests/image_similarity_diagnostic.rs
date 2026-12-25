@@ -62,7 +62,7 @@ impl Drop for DiagnosticFixture {
 }
 
 #[test]
-fn diagnostic_scores_a_local_pair_and_reports_the_active_fallback() {
+fn diagnostic_scores_a_local_pair_and_reports_the_switched_off_model() {
     let fixture = DiagnosticFixture::new();
     let output = fixture.score("image.png");
     assert!(
@@ -72,7 +72,7 @@ fn diagnostic_scores_a_local_pair_and_reports_the_active_fallback() {
     );
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(report.contains("synthetic-pair"));
-    assert!(report.contains("legacy-disabled"));
+    assert!(report.contains("switched off"));
     assert!(report.contains("1.000000"));
     assert!(report.contains("face models inactive"));
 }
@@ -100,7 +100,7 @@ fn diagnostic_fails_when_active_face_inference_configuration_cannot_run() {
         .contains("1 of 1 diagnostic pairs could not be scored"));
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(report.contains("face model error"));
-    assert!(report.contains("| 1.000000 | 1.000000 |  |"));
+    assert!(report.contains("| switched off |  | 1.000000 |  |"));
 }
 
 #[test]

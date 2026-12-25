@@ -147,7 +147,9 @@ fn source_inventory(
         if let Some(extension) = item.extension() {
             *extension_counts.entry(extension).or_default() += 1;
         }
-        required_model_roles.insert(ModelRole::VisualEmbedding.as_str().to_string());
+        if settings.visual_embedding_enabled {
+            required_model_roles.insert(ModelRole::VisualEmbedding.as_str().to_string());
+        }
         if settings.face_analysis_enabled {
             required_model_roles.insert(ModelRole::FaceDetection.as_str().to_string());
             required_model_roles.insert(ModelRole::FaceEmbedding.as_str().to_string());

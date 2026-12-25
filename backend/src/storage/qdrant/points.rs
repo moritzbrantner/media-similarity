@@ -39,9 +39,9 @@ pub(super) struct NamedPointVectors {
 }
 
 impl NamedPointVectors {
-    pub(super) fn visual(vector: Vec<f32>) -> Self {
+    pub(super) fn visual(vector: Option<Vec<f32>>) -> Self {
         Self {
-            visual: Some(vector),
+            visual: vector,
             face: None,
         }
     }

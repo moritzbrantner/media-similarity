@@ -10,6 +10,9 @@ use crate::workers::media::pdf::{decode_pdf, pdf_upload_path, write_pdf_upload};
 use crate::workers::media::video::{
     decode_video_scenes, video_upload_path, write_video_upload, DecodedVideoScene,
 };
+use crate::workers::media::visual_embedding::{
+    visual_embedding_switched_off, VISUAL_EMBEDDING_STAGE,
+};
 use crate::workers::search::{ImageSearchService, SearchFilters};
 use crate::workers::workflows::{MediaFileKind, WorkflowMode};
 use bytes::Bytes;
@@ -139,7 +142,6 @@ pub async fn search_pdf_upload(
         query_audio_analysis: None,
         query_ocr_text: normalize_ocr_query(ocr_text),
         query_visual_embedding_model: Some(state.embedder.model_name().to_string()),
-        query_visual_embedding_degraded: state.embedder.is_degraded(),
     })
 }
 
@@ -212,7 +214,6 @@ pub async fn search_audio_upload(
             .and_then(|segment| segment.media.audio_analysis.clone()),
         query_ocr_text: normalize_ocr_query(ocr_text),
         query_visual_embedding_model: Some(state.embedder.model_name().to_string()),
-        query_visual_embedding_degraded: state.embedder.is_degraded(),
     })
 }
 
@@ -283,7 +284,6 @@ pub async fn search_video_upload(
         query_audio_analysis: video_query_audio_analysis(&scenes),
         query_ocr_text: normalize_ocr_query(ocr_text),
         query_visual_embedding_model: Some(state.embedder.model_name().to_string()),
-        query_visual_embedding_degraded: state.embedder.is_degraded(),
     })
 }
 
@@ -304,6 +304,11 @@ fn workflow_settings_for_upload(
         .map_err(ApiError::internal)?;
     let mut settings = state.indexing_settings();
     workflow.apply_to_settings(&mut settings);
+    if !settings.visual_embedding_enabled {
+        return Err(ApiError::service_unavailable(
+            visual_embedding_switched_off(),
+        ));
+    }
     Ok(settings)
 }
 
@@ -332,7 +337,7 @@ fn deduplicate_flat_results(results: Vec<SearchResult>) -> Vec<SearchResult> {
 }
 
 fn search_error(error: String) -> ApiError {
-    if error.contains("model is not available") || error.contains("model unavailable") {
+    if error.starts_with(VISUAL_EMBEDDING_STAGE) {
         ApiError::service_unavailable(error)
     } else {
         ApiError::internal(error)

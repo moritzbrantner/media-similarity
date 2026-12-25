@@ -41,7 +41,7 @@ export const MessageWarning: StoryObj<typeof Message> = {
   render: () => (
     <Message
       icon={<AlertCircle className="size-4" />}
-      text="Visual embedding is running in degraded mode."
+      text="Face search is running in degraded mode."
       tone="warn"
     />
   ),

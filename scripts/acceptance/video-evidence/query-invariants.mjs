@@ -46,7 +46,6 @@ assert(x.count >= 2);
 assert(x.results.every((r) => r.near_duplicate && r.hash_distance <= 8));
 assert.equal(x.results[0].image.filename, "budget.png");
 assert(x.results[0].vector_score > 0.999);
-assert.equal(x.query_visual_embedding_degraded, false);
 console.log("PASS actual CLIP exact self/cosine/pHash duplicate-only invariant");
 x = await query(
   "near-duplicate-exclude",

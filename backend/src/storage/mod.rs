@@ -66,7 +66,13 @@ impl MediaSearchFilter {
 pub trait MediaVectorStore: Send + Sync {
     async fn ensure_collection(&self) -> Result<(), String>;
 
-    async fn upsert_media(&self, payload: &ImagePayload, vector: Vec<f32>) -> Result<(), String>;
+    /// Replaces the media point. Without a `vector` (visual embedding is switched off) the point
+    /// is found by text and filters but not by visual search.
+    async fn upsert_media(
+        &self,
+        payload: &ImagePayload,
+        vector: Option<Vec<f32>>,
+    ) -> Result<(), String>;
 
     async fn upsert_face(&self, payload: &FacePointPayload, vector: Vec<f32>)
         -> Result<(), String>;

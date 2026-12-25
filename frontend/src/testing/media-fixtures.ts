@@ -599,7 +599,6 @@ const defaultSearchResponse: SearchResponse = {
   query_media_kind: "static_image",
   query_ocr_text: "",
   query_phash: "0123456789abcdef",
-  query_visual_embedding_degraded: false,
   query_visual_embedding_model: "xenova-clip-vit-base-patch32-onnx" as string | null,
   results: [
     makeResult({

@@ -78,7 +78,6 @@ impl ImageIndexer {
         let vector = self.embed_media(&media, &settings, recorder).await?;
         recorder.check_cancelled()?;
         recorder.current_part("qdrant", 6, 7);
-        self.commit_point(&payload, vector, recorder).await?;
-        Ok(IndexOneOutcome::single(payload.id))
+        self.commit_points(vec![(payload, vector)], recorder).await
     }
 }

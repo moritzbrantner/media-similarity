@@ -237,7 +237,6 @@ export type SearchResponse = {
   query_audio_analysis: AudioAnalysis | null;
   query_ocr_text: string;
   query_visual_embedding_model: string | null;
-  query_visual_embedding_degraded: boolean;
 };
 
 export type FaceSearchModelStatus = {

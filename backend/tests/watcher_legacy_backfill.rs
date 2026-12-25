@@ -27,7 +27,6 @@ async fn watched_app() -> TestApp {
     TestApp::new(|settings| {
         settings.image_extensions = parse_extensions(".png").unwrap();
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;
@@ -270,7 +269,11 @@ impl MediaVectorStore for ModernizeBeforeBackfillWrite {
         self.inner.ensure_collection().await
     }
 
-    async fn upsert_media(&self, payload: &ImagePayload, vector: Vec<f32>) -> Result<(), String> {
+    async fn upsert_media(
+        &self,
+        payload: &ImagePayload,
+        vector: Option<Vec<f32>>,
+    ) -> Result<(), String> {
         self.inner.upsert_media(payload, vector).await
     }
 
@@ -341,7 +344,7 @@ impl MediaVectorStore for ModernizeBeforeBackfillWrite {
         if point_id == self.modern.id {
             self.races.fetch_add(1, Ordering::SeqCst);
             self.inner
-                .upsert_media(&self.modern, vec![0.0; self.vector_size])
+                .upsert_media(&self.modern, Some(vec![0.0; self.vector_size]))
                 .await?;
         }
         self.inner

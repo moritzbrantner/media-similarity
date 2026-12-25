@@ -4,7 +4,9 @@ use crate::storage::{MediaSearchFilter, MediaVectorStore, StoredPoint};
 use crate::workers::media::hashing::{hash_distance, phash_image};
 use crate::workers::media::media::DecodedMedia;
 use crate::workers::media::ocr::{normalize_ocr_query, ocr_match_score};
-use crate::workers::media::visual_embedding::VisualEmbeddingBackend;
+use crate::workers::media::visual_embedding::{
+    visual_embedding_switched_off, VisualEmbeddingBackend,
+};
 
 use std::sync::Arc;
 
@@ -89,6 +91,9 @@ impl ImageSearchService {
         ocr_text: Option<&str>,
         filters: SearchFilters,
     ) -> Result<SearchResponse, String> {
+        if !self.settings.visual_embedding_enabled {
+            return Err(visual_embedding_switched_off());
+        }
         self.store.ensure_collection().await?;
         let query_phash = phash_image(&media.poster);
         let requested_limit = limit.unwrap_or(self.settings.default_search_limit);
@@ -169,7 +174,6 @@ impl ImageSearchService {
             query_audio_analysis: media.audio_analysis.clone(),
             query_ocr_text: normalized_ocr_query,
             query_visual_embedding_model: Some(self.embedder.model_name().to_string()),
-            query_visual_embedding_degraded: self.embedder.is_degraded(),
         })
     }
 
@@ -232,7 +236,6 @@ impl ImageSearchService {
             query_audio_analysis: None,
             query_ocr_text: normalized_text_query,
             query_visual_embedding_model: None,
-            query_visual_embedding_degraded: false,
         })
     }
 }

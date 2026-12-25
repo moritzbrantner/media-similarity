@@ -33,7 +33,7 @@ struct FakeCollection {
 
 #[derive(Clone)]
 struct FakePoint {
-    vector: Vec<f32>,
+    vector: Option<Vec<f32>>,
     payload: Value,
 }
 
@@ -260,7 +260,11 @@ async fn fake_upsert_points(
         return Err(AxumStatusCode::NOT_FOUND);
     }
     for point in request.points {
-        let vector = named_vector(&point.vector).ok_or(AxumStatusCode::UNPROCESSABLE_ENTITY)?;
+        // Qdrant accepts a point without any of its named vectors.
+        let vector = match point.vector.as_object() {
+            Some(named) if named.is_empty() => None,
+            _ => Some(named_vector(&point.vector).ok_or(AxumStatusCode::UNPROCESSABLE_ENTITY)?),
+        };
         state.operation_counts.upserted_points += 1;
         state.points.insert(
             (collection.clone(), point.id),
@@ -356,12 +360,13 @@ async fn fake_search_points(
         .iter()
         .filter(|((point_collection, _), _)| point_collection == &collection)
         .filter(|((_, id), point)| payload_matches_filter(id, &point.payload, request.filter.as_ref()))
-        .map(|((_, id), point)| {
-            json!({
+        .filter_map(|((_, id), point)| {
+            let vector = point.vector.as_ref()?;
+            Some(json!({
                 "id": id,
-                "score": cosine_similarity(&named_vector(&request.vector).unwrap_or_default(), &point.vector),
+                "score": cosine_similarity(&named_vector(&request.vector).unwrap_or_default(), vector),
                 "payload": point.payload,
-            })
+            }))
         })
         .collect::<Vec<_>>();
     scored.sort_by(|left, right| {

@@ -91,12 +91,16 @@ impl ImageIndexer {
         Ok((settings, workflow))
     }
 
+    /// The visual vector, or `None` when visual embedding is switched off.
     async fn embed_media(
         &self,
         media: &DecodedMedia,
         settings: &Settings,
         recorder: &IndexRunRecorder,
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<Option<Vec<f32>>, String> {
+        if !settings.visual_embedding_enabled {
+            return Ok(None);
+        }
         let embedder = self.embedder.clone();
         let frames = media.sampled_frames.clone();
         let motion_weight = settings.gif_motion_weight;
@@ -105,19 +109,24 @@ impl ImageIndexer {
             recorder,
         )
         .await?
+        .map(Some)
     }
 
-    /// Stores one media point and records it as committed in the ledger.
-    async fn commit_point(
+    /// Stores the media points of one item and records each as committed in the ledger. Called
+    /// once every part is ready, so an item that fails halfway leaves no new points behind.
+    async fn commit_points(
         &self,
-        payload: &ImagePayload,
-        vector: Vec<f32>,
+        points: Vec<(ImagePayload, Option<Vec<f32>>)>,
         recorder: &mut IndexRunRecorder,
-    ) -> Result<(), String> {
-        recorder.check_cancelled()?;
-        await_with_cancel(self.store.upsert_media(payload, vector), recorder).await??;
-        recorder.committed_point(&payload.id);
-        Ok(())
+    ) -> Result<IndexOneOutcome, String> {
+        let mut outcome = IndexOneOutcome::default();
+        for (payload, vector) in points {
+            recorder.check_cancelled()?;
+            await_with_cancel(self.store.upsert_media(&payload, vector), recorder).await??;
+            recorder.committed_point(&payload.id);
+            outcome.insert(payload.id);
+        }
+        Ok(outcome)
     }
 }
 
@@ -128,12 +137,6 @@ struct IndexOneOutcome {
 }
 
 impl IndexOneOutcome {
-    fn single(point_id: String) -> Self {
-        let mut outcome = Self::default();
-        outcome.insert(point_id);
-        outcome
-    }
-
     fn insert(&mut self, point_id: String) {
         self.indexed += 1;
         self.point_ids.insert(point_id);

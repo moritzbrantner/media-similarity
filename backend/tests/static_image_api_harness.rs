@@ -13,7 +13,6 @@ async fn static_image_can_be_indexed_and_found_through_api_harness() {
         settings.image_extensions = parse_extensions(".jpg,.jpeg,.png").unwrap();
         settings.default_search_limit = 5;
         settings.duplicate_hash_distance = 0;
-        settings.visual_embedding_backend = "legacy".to_string();
         settings.visual_embedding_vector_size = 32;
         settings.face_analysis_enabled = false;
         settings.ocr_enabled = false;

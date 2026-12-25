@@ -26,6 +26,9 @@ use image_similarity_service::api::{
 use image_similarity_service::app::upload_body_limit_bytes;
 use image_similarity_service::config::Settings;
 use image_similarity_service::domain::models::{ImagePayload, IndexResponse, SearchResponse};
+use image_similarity_service::workers::media::visual_embedding::{
+    LegacyColorEmbedder, VisualEmbeddingBackend,
+};
 
 use super::fake_qdrant::{FakeQdrant, FakeQdrantOperationCounts};
 
@@ -39,7 +42,21 @@ pub struct TestApp {
 }
 
 impl TestApp {
+    /// The app with colour vectors in the place of the visual model, so results are predictable.
     pub async fn new(configure: impl FnOnce(&mut Settings)) -> Self {
+        Self::with_embedder(configure, |settings| {
+            Arc::new(LegacyColorEmbedder::new(
+                "test-colors",
+                settings.visual_embedding_vector_size,
+            ))
+        })
+        .await
+    }
+
+    pub async fn with_embedder(
+        configure: impl FnOnce(&mut Settings),
+        embedder: impl FnOnce(&Settings) -> Arc<dyn VisualEmbeddingBackend>,
+    ) -> Self {
         let root = TempDir::new();
         let source_dir = root.path().join("sources");
         let thumbnail_dir = root.path().join("thumbnails");
@@ -60,7 +77,6 @@ impl TestApp {
             smart_albums_file: root.path().join("smart-albums.json"),
             model_bundle_dir: root.path().join("model-bundles"),
             media_sources_file: root.path().join("config/media-sources.txt"),
-            visual_embedding_backend: "legacy".to_string(),
             visual_embedding_vector_size: 32,
             face_embedding_vector_size: 32,
             default_search_limit: 10,
@@ -73,8 +89,9 @@ impl TestApp {
         fs::create_dir_all(&settings.thumbnail_dir).unwrap();
         fs::create_dir_all(&settings.upload_dir).unwrap();
 
+        let embedder = embedder(&settings);
         let search_body_limit = upload_body_limit_bytes(&settings);
-        let state = Arc::new(AppState::new(settings));
+        let state = Arc::new(AppState::with_embedder(settings, embedder));
         let app = Router::new()
             .route("/api/health", get(health))
             .route("/api/ready", get(ready))
@@ -189,7 +206,7 @@ impl TestApp {
             .store
             .upsert_media(
                 &payload,
-                vec![0.0; self.state.settings.visual_embedding_vector_size],
+                Some(vec![0.0; self.state.settings.visual_embedding_vector_size]),
             )
             .await
             .unwrap();

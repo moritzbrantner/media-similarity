@@ -1,5 +1,8 @@
 # Image Similarity Embedder Spike
 
+> Historical record. The colour fallback described here was removed in December 2026: a failing visual
+> model is now reported as an error.
+
 ## Command
 
 The diagnostic added in this change is:

@@ -29,7 +29,6 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -389,7 +388,7 @@ function makeSampleDir() {
   return dir;
 }
 
-function startFakeBackend({ searchResults }) {
+function startFakeBackend({ searchResults, visualEmbedding }) {
   const requests = [];
   const jobId = "index.manual.acceptance";
   const indexResponse = {
@@ -455,6 +454,12 @@ function startFakeBackend({ searchResults }) {
       }
       if (url.pathname === "/api/jobs") {
         return Response.json([job("Succeeded")]);
+      }
+      if (url.pathname === "/api/source-config" && visualEmbedding !== undefined) {
+        return Response.json({ indexing: { visual_embedding_enabled: visualEmbedding } });
+      }
+      if (url.pathname === "/api/smart-albums/preview" && request.method === "POST") {
+        return Response.json({ results: searchResults ? [result] : [] });
       }
       if (url.pathname === "/api/search" && request.method === "POST") {
         const results = searchResults ? [result] : [];
@@ -523,6 +528,19 @@ describe("seeding against a running backend (--seed-only)", () => {
     }
   }, 90_000);
 
+  test("asks for a file name when visual embedding is switched off", async () => {
+    const backend = startFakeBackend({ searchResults: true, visualEmbedding: false });
+    try {
+      const { status, output } = await runSeedOnly(backend.url, makeSampleDir());
+      expect(backend.requests).toContain("POST /api/smart-albums/preview");
+      expect(backend.requests).not.toContain("POST /api/search");
+      expect(output).toMatch(/sample query returned 1 result\(s\) for files named/);
+      expect(status).toBe(0);
+    } finally {
+      backend.server.stop(true);
+    }
+  }, 90_000);
+
   test("fails when the sample query returns no results", async () => {
     const backend = startFakeBackend({ searchResults: false });
     try {
@@ -576,14 +594,13 @@ describe.skipIf(!e2e)("end-to-end `bun run showcase` (SHOWCASE_E2E=1)", () => {
       const page = await fetch(uiUrl);
       expect(page.ok).toBe(true);
 
-      const sampleDir = process.env.SHOWCASE_SAMPLE_DIR ?? join(repoRoot, "sample-images/showcase");
-      const queryPath = join(sampleDir, "queries", "wikimedia-example-query.jpg");
-      expect(existsSync(queryPath)).toBe(true);
-      const form = new FormData();
-      form.append("file", new Blob([readFileSync(queryPath)], { type: "image/jpeg" }), "query.jpg");
-      const response = await fetch(new URL("/api/search?limit=12", uiUrl), {
+      const response = await fetch(new URL("/api/smart-albums/preview?limit=12", uiUrl), {
         method: "POST",
-        body: form,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Sample query",
+          criteria: { name_query: "wikimedia-example" },
+        }),
       });
       expect(response.ok).toBe(true);
       const body = await response.json();

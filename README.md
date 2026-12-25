@@ -46,13 +46,14 @@ anything. Missing Poppler PDF tools only produce a `warn:` line.
 
 It then builds the backend, downloads the lightweight sample corpus into
 `sample-images/showcase` when it is missing, starts Qdrant through the detected
-Compose command, and runs the backend plus the Vite UI with heavy model roles
-(CLIP visual embeddings, faces, transcription, OCR) disabled, so no model
-downloads are needed. It indexes the sample corpus, runs a sample query and
-prints:
+Compose command, and runs the backend plus the Vite UI with the model roles
+(CLIP visual embeddings, faces, transcription, OCR) switched off, so no model
+downloads are needed. It indexes the sample corpus, runs a sample query for a file
+name and prints the lines below. Searching with an uploaded file needs the visual
+model: download and enable it in the Models panel, then index again.
 
 ```txt
-sample query: upload sample-images/showcase/queries/wikimedia-example-query.jpg in the UI (...)
+sample query: files named "wikimedia-example", as a smart album rule in the UI (...)
 showcase ready: http://127.0.0.1:5173
 ```
 
@@ -311,6 +312,7 @@ Use this only when it is acceptable to rebuild the index and generated artifacts
 
 Some updates change what indexing stores. The next index run then processes every item again; nothing has to be deleted, and the old records stay searchable until they are replaced. The changes so far, newest first:
 
+- Index profile 10: media is no longer stored with colour vectors in the place of the visual model. Items that were indexed that way get real vectors, or are reported as failed while the model does not work.
 - Index profile 9: `VECTOR_SIZE`, `VISUAL_EMBEDDING_BATCH_SIZE`, `FACE_MIN_CLUSTER_IMAGES`, `AUDIO_TRANSCRIPTION_THREADS`, `AUDIO_TRANSCRIPTION_COMPUTE_TYPE` and `AUDIO_TRANSCRIPTION_PROVIDER` are gone. They had no effect on results. Delete them from `.env`; values that are still set are ignored.
 
 For a disposable all-media readiness check against the showcase corpus:
@@ -379,8 +381,8 @@ and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 | `FRONTEND_SERVING_ENABLED` | `true` | Serve the built frontend from the backend in direct runs. Docker Compose always turns this off because the web container serves it. |
 | `FRONTEND_DIST_DIR` | `frontend/dist` | Directory of the built frontend. `STATIC_DIR` is the older name and still works. |
 | `CLIP_MODEL_NAME` | `sentence-transformers/clip-ViT-B-32` | Model name reported for the visual embedding. The model itself comes from the managed bundle. |
-| `VISUAL_EMBEDDING_ENABLED` | `true` | Use the CLIP model. Otherwise search works on plain colour vectors. |
-| `VISUAL_EMBEDDING_BACKEND` | `onnx` | Any other value also selects colour vectors. |
+| `VISUAL_EMBEDDING_ENABLED` | `true` | Compare media by appearance with the CLIP model. When off, media is indexed without a visual vector and searching with an uploaded file reports that the stage is switched off; text, filters and albums keep working. |
+| `VISUAL_EMBEDDING_BACKEND` | `onnx` | `onnx` is the only value; the service refuses to start on another one. |
 | `VISUAL_EMBEDDING_MODEL_PATH`, `VISUAL_EMBEDDING_PREPROCESSOR_PATH` | `data/models/visual/…` | Model files used when no managed bundle is downloaded. |
 | `VISUAL_EMBEDDING_VECTOR_SIZE` | `512` | Size of the `visual` vector in Qdrant; must match the model. |
 | `FACE_ANALYSIS_ENABLED` | `true` | Detect faces and group them into people. |
