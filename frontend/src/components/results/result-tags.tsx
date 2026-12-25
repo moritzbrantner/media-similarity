@@ -32,7 +32,8 @@ export function ResultTags({
         <Tag className="border-orange-300 bg-orange-50 text-orange-900">PDF page</Tag>
       ) : null}
       {image.ocr_text ? <Tag className="border-cyan-300 bg-cyan-50 text-cyan-900">OCR</Tag> : null}
-      {image.audio_analysis?.speech_detected ? (
+      {image.audio_analysis?.speech_status?.state === "completed" &&
+      image.audio_analysis.speech_detected ? (
         <Tag className="border-teal-300 bg-teal-50 text-teal-900">Speech</Tag>
       ) : null}
       {image.audio_analysis?.recognized_voices?.map((voice) => (

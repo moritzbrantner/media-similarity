@@ -429,13 +429,16 @@ mod tests {
         media_text_match_score, relevance_score, NearDuplicateFilter, OrientationFilter,
         SearchFilters,
     };
-    use crate::domain::models::{AudioAnalysis, AudioTranscriptSegment, ImagePayload};
+    use crate::domain::models::{
+        AudioAnalysis, AudioTranscriptSegment, EvidenceStatus, ImagePayload,
+    };
 
     #[test]
     fn media_text_score_covers_ocr_frames_and_transcripts() {
         let mut image = test_payload("clip.mp4");
         image.ocr_text = "Opening title".to_string();
         image.audio_analysis = Some(AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: Vec::new(),
@@ -464,6 +467,7 @@ mod tests {
         let mut scene = test_payload("clip.mp4#scene=2");
         scene.media_kind = "video_scene".to_string();
         scene.audio_analysis = Some(AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: Vec::new(),

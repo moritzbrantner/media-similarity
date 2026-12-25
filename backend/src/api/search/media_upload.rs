@@ -347,7 +347,7 @@ fn search_error(error: String) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::video_query_audio_analysis;
-    use crate::domain::models::AudioAnalysis;
+    use crate::domain::models::{AudioAnalysis, EvidenceStatus};
     use crate::workers::media::media::{DecodedMedia, MediaFrame, MediaKind};
     use crate::workers::media::video::DecodedVideoScene;
     use image::RgbImage;
@@ -360,6 +360,7 @@ mod tests {
         let scene_with_audio = decoded_scene(
             1,
             Some(AudioAnalysis {
+                speech_status: EvidenceStatus::Completed,
                 speech_detected: true,
                 speech_ratio: 1.0,
                 speech_segments: Vec::new(),

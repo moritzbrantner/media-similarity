@@ -9,7 +9,8 @@ use image::RgbImage;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 
-use image_similarity_service::config::Settings;
+use image_similarity_service::config::{parse_extensions, Settings};
+use image_similarity_service::domain::models::EvidenceStatus;
 use image_similarity_service::workers::media::visual_embedding::{
     LegacyColorEmbedder, VisualEmbeddingBackend,
 };
@@ -18,7 +19,7 @@ mod support;
 
 use support::harness::TestApp;
 use support::media_fixtures::{
-    has_tool, write_pattern_image, write_test_pdf, write_two_scene_video,
+    has_tool, write_pattern_image, write_test_pdf, write_two_scene_video, write_voice_like_audio,
 };
 
 const FAILURE: &str = "visual embedding with `test-model` failed: out of memory";
@@ -307,6 +308,49 @@ async fn failed_text_recognition_in_a_video_fails_the_item() {
 
     assert_eq!(switched_off.failed, 0, "{:?}", switched_off.errors);
     assert_eq!(app.stored_media_payloads()[0].media_kind, "video_scene");
+}
+
+#[tokio::test]
+async fn a_missing_speech_model_fails_the_item_until_transcription_is_switched_off() {
+    if !has_tool("ffmpeg") || !has_tool("ffprobe") {
+        return;
+    }
+    let app = app(0..0, |settings| {
+        let root = settings.source_image_dir.parent().unwrap().to_path_buf();
+        settings.model_bundle_dir = root.join("no-models");
+        settings.audio_transcription_enabled = true;
+        settings.audio_extensions = parse_extensions(".wav").unwrap();
+        settings.image_extensions.insert(".wav".to_string());
+    })
+    .await;
+    write_voice_like_audio(&app.source_path("tone.wav"));
+    write_pattern_image(&app.source_path("a.png"), 48, 48, [220, 30, 30], [0; 3]);
+
+    let failed = app.index().await;
+    let retried = app.index().await;
+
+    assert_eq!((failed.indexed, failed.failed), (1, 1));
+    assert_eq!((retried.already_indexed, retried.failed), (1, 1));
+    for error in failed.errors.iter().chain(&retried.errors) {
+        assert!(
+            error.contains("audio transcription with `")
+                && error.contains("the model is not available"),
+            "{error}"
+        );
+    }
+    assert_eq!(app.stored_media_payloads().len(), 1);
+
+    set_indexing_option(&app, "audio_transcription_enabled", false).await;
+    let switched_off = app.index().await;
+
+    assert_eq!(switched_off.failed, 0, "{:?}", switched_off.errors);
+    let stored = app.stored_media_payloads();
+    let audio = stored
+        .iter()
+        .find_map(|payload| payload.audio_analysis.as_ref())
+        .unwrap();
+    assert_eq!(audio.speech_status, EvidenceStatus::NotRequested);
+    assert!(!audio.speech_detected);
 }
 
 async fn set_indexing_option(app: &TestApp, name: &str, value: bool) {

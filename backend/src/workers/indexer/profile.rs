@@ -7,7 +7,7 @@ use crate::config::Settings;
 
 pub(super) fn indexing_profile(settings: &Settings) -> String {
     let profile = IndexingProfile {
-        version: 11,
+        version: 12,
         processing_workflows_hash: settings.processing_workflows_hash.as_deref(),
         photo_metadata_version: "photo-metadata-v1",
         clip_model_name: &settings.clip_model_name,

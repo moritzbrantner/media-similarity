@@ -11,9 +11,11 @@ features are reported as structured diagnostics instead of being collapsed into
 one status string. The pre-index validation path is a bounded, non-mutating
 source preview.
 
-Indexing remains source-by-source fault isolated. A missing model bundle
-degrades the affected feature, such as transcription or face analysis, rather
-than blocking source saving or all possible indexing work for unrelated media.
+Indexing remains source-by-source fault isolated. A missing model bundle fails
+the items that need it, for as long as the stage is switched on, rather than
+blocking source saving or all possible indexing work for unrelated media.
+(Changed on 2026-12-25; until then such items were stored without the affected
+analysis.)
 
 Alternatives considered:
 

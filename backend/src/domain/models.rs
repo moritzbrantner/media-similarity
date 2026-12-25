@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AudioAnalysis {
+    /// `NotRequested` while transcription is switched off; the speech fields then say nothing.
+    #[serde(default)]
+    pub speech_status: EvidenceStatus,
     pub speech_detected: bool,
     pub speech_ratio: f32,
     pub speech_segments: Vec<AudioSpeechSegment>,
@@ -24,7 +27,7 @@ pub struct AudioAnalysis {
 pub struct AudioSpeechSegment {
     pub start_seconds: f64,
     pub end_seconds: f64,
-    pub confidence: f32,
+    pub confidence: Option<f32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -73,12 +76,15 @@ pub struct OcrFrameText {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum EvidenceStatus {
+    #[default]
     NotRequested,
     Unavailable,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
     Completed,
 }
 
@@ -682,12 +688,13 @@ mod tests {
             pdf_page_number: None,
             pdf_page_count: None,
             audio_analysis: Some(super::AudioAnalysis {
+                speech_status: super::EvidenceStatus::Completed,
                 speech_detected: true,
                 speech_ratio: 0.4,
                 speech_segments: vec![super::AudioSpeechSegment {
                     start_seconds: 0.5,
                     end_seconds: 2.0,
-                    confidence: 0.2,
+                    confidence: Some(0.2),
                 }],
                 audio_segments: vec![super::AudioSegmentGuess {
                     segment_index: 0,

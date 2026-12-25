@@ -268,7 +268,7 @@ fn image_orientation(width: u32, height: u32) -> AlbumOrientationFilter {
 mod tests {
     use super::matches_album_criteria;
     use crate::domain::models::{
-        AudioAnalysis, AudioSegmentGuess, AudioTranscriptSegment, ImagePayload,
+        AudioAnalysis, AudioSegmentGuess, AudioTranscriptSegment, EvidenceStatus, ImagePayload,
     };
     use crate::domain::smart_albums::SmartAlbumCriteria;
     use crate::workers::duplicates::DuplicateIndex;
@@ -288,6 +288,7 @@ mod tests {
 
         image.ocr_text.clear();
         image.audio_analysis = Some(AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: Vec::new(),
@@ -320,6 +321,7 @@ mod tests {
     fn speaker_filter_matches_segments() {
         let mut image = base_image();
         image.audio_analysis = Some(AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: Vec::new(),
