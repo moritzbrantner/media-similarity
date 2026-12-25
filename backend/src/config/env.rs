@@ -90,11 +90,6 @@ impl Settings {
                 defaults.visual_embedding_vector_size,
                 1..=usize::MAX,
             )?,
-            visual_embedding_batch_size: number_var(
-                "VISUAL_EMBEDDING_BATCH_SIZE",
-                defaults.visual_embedding_batch_size,
-                1..=usize::MAX,
-            )?,
             thumbnail_dir: path_var("THUMBNAIL_DIR", defaults.thumbnail_dir),
             upload_dir: path_var("UPLOAD_DIR", defaults.upload_dir),
             indexing_ledger_file: path_var("INDEXING_LEDGER_FILE", defaults.indexing_ledger_file),
@@ -124,9 +119,6 @@ impl Settings {
                 "AUDIO_TRANSCRIPTION_ENABLED",
                 defaults.audio_transcription_enabled,
             )?,
-            audio_transcription_provider: audio_transcription_provider_var(
-                defaults.audio_transcription_provider,
-            )?,
             audio_transcription_model: audio_transcription_model_var(
                 defaults.audio_transcription_model,
             ),
@@ -134,13 +126,6 @@ impl Settings {
                 .or(defaults.audio_transcription_language),
             audio_transcription_device: audio_transcription_device_var(
                 defaults.audio_transcription_device,
-            )?,
-            audio_transcription_compute_type: audio_transcription_compute_type_var(
-                defaults.audio_transcription_compute_type,
-            )?,
-            audio_transcription_threads: optional_number_var(
-                "AUDIO_TRANSCRIPTION_THREADS",
-                1..=usize::MAX,
             )?,
             audio_transcription_auto_download: bool_var(
                 "AUDIO_TRANSCRIPTION_AUTO_DOWNLOAD",
@@ -197,7 +182,6 @@ impl Settings {
                 0..=64,
             )?,
             max_upload_mb: number_var("MAX_UPLOAD_MB", defaults.max_upload_mb, 1..=200)?,
-            vector_size: number_var("VECTOR_SIZE", defaults.vector_size, 1..=usize::MAX)?,
             gif_sample_frames: number_var(
                 "GIF_SAMPLE_FRAMES",
                 defaults.gif_sample_frames,
@@ -250,11 +234,6 @@ impl Settings {
                 defaults.face_cluster_threshold,
                 0.0..=2.0,
             )?,
-            face_min_cluster_images: number_var(
-                "FACE_MIN_CLUSTER_IMAGES",
-                defaults.face_min_cluster_images,
-                1..=u32::MAX,
-            )?,
             face_max_frames_per_media: number_var(
                 "FACE_MAX_FRAMES_PER_MEDIA",
                 defaults.face_max_frames_per_media,
@@ -306,18 +285,6 @@ fn bind_addr_var(default: SocketAddr) -> Result<SocketAddr, String> {
     }
 }
 
-fn audio_transcription_provider_var(default: String) -> Result<String, String> {
-    let value = optional_string_var("AUDIO_TRANSCRIPTION_PROVIDER").unwrap_or(default);
-    let normalized = value.trim().to_ascii_lowercase().replace('_', "-");
-    match normalized.as_str() {
-        "candle-whisper" => Ok("candle-whisper".to_string()),
-        _ => Err(
-            "AUDIO_TRANSCRIPTION_PROVIDER must be `candle-whisper`; whisper.cpp is deprecated for managed model setup"
-                .to_string(),
-        ),
-    }
-}
-
 fn audio_transcription_model_var(default: String) -> String {
     optional_string_var("AUDIO_TRANSCRIPTION_MODEL_ID")
         .or_else(|| optional_string_var("AUDIO_TRANSCRIPTION_MODEL"))
@@ -338,19 +305,5 @@ fn audio_transcription_device_var(default: String) -> Result<String, String> {
     match normalized.as_str() {
         "auto" | "cpu" | "cuda" => Ok(normalized),
         _ => Err("AUDIO_TRANSCRIPTION_DEVICE must be one of `auto`, `cpu`, or `cuda`".to_string()),
-    }
-}
-
-fn audio_transcription_compute_type_var(default: String) -> Result<String, String> {
-    let value = optional_string_var("AUDIO_TRANSCRIPTION_COMPUTE_TYPE").unwrap_or(default);
-    let normalized = value.trim().to_ascii_lowercase();
-    match normalized.as_str() {
-        "automatic" | "auto" => Ok("automatic".to_string()),
-        "fp16" | "float16" => Ok("fp16".to_string()),
-        "fp32" | "float32" => Ok("fp32".to_string()),
-        _ => Err(
-            "AUDIO_TRANSCRIPTION_COMPUTE_TYPE must be one of `automatic`, `fp16`, or `fp32`"
-                .to_string(),
-        ),
     }
 }

@@ -13,7 +13,6 @@ pub struct AudioTranscriptionModelsResponse {
     pub provider: String,
     pub configured_model: String,
     pub device: String,
-    pub compute_type: String,
     pub language: Option<String>,
     pub batch_chunks: bool,
     pub max_batch_size: Option<usize>,
@@ -71,10 +70,9 @@ pub async fn audio_transcription_models(
 
     Ok(Json(AudioTranscriptionModelsResponse {
         enabled: state.settings.audio_transcription_enabled,
-        provider: state.settings.audio_transcription_provider.clone(),
+        provider: "candle-whisper".to_string(),
         configured_model,
         device: state.settings.audio_transcription_device.clone(),
-        compute_type: state.settings.audio_transcription_compute_type.clone(),
         language: state.settings.audio_transcription_language.clone(),
         batch_chunks: state.settings.audio_transcription_batch_chunks,
         max_batch_size: state.settings.audio_transcription_max_batch_size,

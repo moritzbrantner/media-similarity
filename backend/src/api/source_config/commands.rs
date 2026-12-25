@@ -110,7 +110,6 @@ pub fn source_config_response(state: &AppState) -> SourceConfigResponse {
             face_analysis_enabled: settings.face_analysis_enabled,
             face_detection_min_confidence: settings.face_detection_min_confidence,
             face_cluster_threshold: settings.face_cluster_threshold,
-            face_min_cluster_images: settings.face_min_cluster_images,
             face_max_frames_per_media: settings.face_max_frames_per_media,
             gif_sample_frames: settings.gif_sample_frames,
             gif_max_decode_frames: settings.gif_max_decode_frames,
@@ -224,7 +223,6 @@ impl EditableIndexingConfig {
             0.0,
             2.0,
         )?;
-        validate_min("face_min_cluster_images", self.face_min_cluster_images, 1)?;
         validate_min_usize(
             "face_max_frames_per_media",
             self.face_max_frames_per_media,
@@ -434,7 +432,6 @@ mod tests {
                 face_analysis_enabled: false,
                 face_detection_min_confidence: 0.0,
                 face_cluster_threshold: 0.0,
-                face_min_cluster_images: 0,
                 face_max_frames_per_media: 0,
                 gif_sample_frames: 0,
                 gif_max_decode_frames: 0,

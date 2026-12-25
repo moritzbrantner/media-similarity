@@ -47,7 +47,6 @@ pub struct SourceIndexingConfig {
     pub face_analysis_enabled: bool,
     pub face_detection_min_confidence: f32,
     pub face_cluster_threshold: f32,
-    pub face_min_cluster_images: u32,
     pub face_max_frames_per_media: usize,
     pub gif_sample_frames: usize,
     pub gif_max_decode_frames: usize,
@@ -117,7 +116,6 @@ pub struct EditableIndexingConfig {
     pub face_analysis_enabled: bool,
     pub face_detection_min_confidence: f32,
     pub face_cluster_threshold: f32,
-    pub face_min_cluster_images: u32,
     pub face_max_frames_per_media: usize,
     pub gif_sample_frames: usize,
     pub gif_max_decode_frames: usize,
@@ -144,7 +142,6 @@ impl EditableIndexingConfig {
             face_analysis_enabled: settings.face_analysis_enabled,
             face_detection_min_confidence: settings.face_detection_min_confidence,
             face_cluster_threshold: settings.face_cluster_threshold,
-            face_min_cluster_images: settings.face_min_cluster_images,
             face_max_frames_per_media: settings.face_max_frames_per_media,
             gif_sample_frames: settings.gif_sample_frames,
             gif_max_decode_frames: settings.gif_max_decode_frames,
@@ -185,7 +182,6 @@ impl EditableIndexingConfig {
         settings.face_analysis_enabled = self.face_analysis_enabled;
         settings.face_detection_min_confidence = self.face_detection_min_confidence;
         settings.face_cluster_threshold = self.face_cluster_threshold;
-        settings.face_min_cluster_images = self.face_min_cluster_images;
         settings.face_max_frames_per_media = self.face_max_frames_per_media;
         settings.gif_sample_frames = self.gif_sample_frames;
         settings.gif_max_decode_frames = self.gif_max_decode_frames;

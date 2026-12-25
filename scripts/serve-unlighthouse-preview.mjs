@@ -52,7 +52,6 @@ const apiFixtures = {
       face_cluster_threshold: 0.38,
       face_detection_min_confidence: 0.75,
       face_max_frames_per_media: 8,
-      face_min_cluster_images: 2,
       gif_default_frame_delay_ms: 100,
       gif_max_decode_frames: 512,
       gif_motion_weight: 0.2,
