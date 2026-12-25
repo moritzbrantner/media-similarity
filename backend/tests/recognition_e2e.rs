@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use image_similarity_service::config::parse_extensions;
 use image_similarity_service::domain::models::{
-    AudioAnalysis, AudioRecognizedVoice, AudioSegmentGuess, PhotoGpsPayload, PhotoMetadataPayload,
+    AudioAnalysis, AudioRecognizedVoice, AudioSegmentGuess, EvidenceStatus, PhotoGpsPayload,
+    PhotoMetadataPayload,
 };
 use image_similarity_service::workers::media::voice::VoiceRegistry;
 
@@ -543,6 +544,7 @@ async fn identity_speaker_rename_updates_inverse_index_and_registry() {
     payload.media_kind = "audio".to_string();
     payload.full_audio_url = Some("/uploads/interview.mp3".to_string());
     payload.audio_analysis = Some(AudioAnalysis {
+        speech_status: EvidenceStatus::Completed,
         speech_detected: true,
         speech_ratio: 1.0,
         speech_segments: Vec::new(),
@@ -1053,7 +1055,7 @@ async fn video_recognition_indexes_source_scenes_and_searches_uploaded_scenes() 
 }
 
 #[tokio::test]
-async fn audio_recognition_indexes_bits_voice_metadata_and_searches_uploaded_audio() {
+async fn audio_recognition_indexes_bits_and_searches_uploaded_audio() {
     if !has_tool("ffmpeg") || !has_tool("ffprobe") {
         eprintln!("skipping audio e2e test because ffmpeg/ffprobe is unavailable");
         return;
@@ -1090,9 +1092,10 @@ async fn audio_recognition_indexes_bits_voice_metadata_and_searches_uploaded_aud
     assert!(first_scene.count <= 2);
 
     let result_audio = response.results[0].image.audio_analysis.as_ref().unwrap();
-    assert!(result_audio.speech_detected);
+    assert_eq!(result_audio.speech_status, EvidenceStatus::NotRequested);
+    assert!(!result_audio.speech_detected);
     assert!(!result_audio.audio_segments.is_empty());
-    assert!(!result_audio.recognized_voices.is_empty());
+    assert!(result_audio.recognized_voices.is_empty());
     assert!(response.results[0].image.full_audio_url.is_some());
 }
 

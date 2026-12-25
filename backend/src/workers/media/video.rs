@@ -442,6 +442,7 @@ fn slice_audio_analysis_for_window(
         0.0
     };
     Some(AudioAnalysis {
+        speech_status: analysis.speech_status.clone(),
         speech_detected: !speech_segments.is_empty() || !transcript_segments.is_empty(),
         speech_ratio,
         speech_segments,
@@ -559,6 +560,7 @@ mod tests {
     use crate::config::Settings;
     use crate::domain::models::{
         AudioAnalysis, AudioSegmentGuess, AudioSpeechSegment, AudioTranscriptSegment,
+        EvidenceStatus,
     };
 
     #[test]
@@ -613,18 +615,19 @@ mod tests {
     #[test]
     fn scene_audio_slice_keeps_only_overlapping_source_relative_transcript_segments() {
         let analysis = AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: vec![
                 AudioSpeechSegment {
                     start_seconds: 0.2,
                     end_seconds: 1.1,
-                    confidence: 0.8,
+                    confidence: Some(0.8),
                 },
                 AudioSpeechSegment {
                     start_seconds: 2.2,
                     end_seconds: 2.8,
-                    confidence: 0.9,
+                    confidence: Some(0.9),
                 },
             ],
             audio_segments: vec![
@@ -695,12 +698,13 @@ mod tests {
     #[test]
     fn scene_audio_slice_returns_none_when_scene_has_no_audio_overlap() {
         let analysis = AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: vec![AudioSpeechSegment {
                 start_seconds: 0.0,
                 end_seconds: 0.5,
-                confidence: 0.8,
+                confidence: Some(0.8),
             }],
             audio_segments: Vec::new(),
             recognized_voices: Vec::new(),

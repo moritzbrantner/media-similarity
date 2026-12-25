@@ -20,7 +20,7 @@ The backend is one Rust process; its workers are modules, not separate services.
 - Local source video indexing: videos in configured local source folders are cut into scenes and indexed as individual searchable scene records.
 - Uploaded and local source audio support for MP3, WAV, FLAC, M4A, AAC, OGG, and Opus when `ffmpeg`/`ffprobe` are available.
 - Uploaded and local source PDF support when Poppler `pdfinfo`, `pdftoppm`, and `pdftotext` are available.
-- Audio speech-activity, tempo, bit-boundary, and recognized-voice metadata for indexed and uploaded audio.
+- Audio tempo and bit-boundary metadata for indexed and uploaded audio, plus speech activity, transcripts and recognized voices when transcription is on.
 - Scene detection and scene splitting through the Rust `video-analysis-core`, `video-analysis-detectors`, `video-analysis-ffmpeg`, and `video-analysis-split` crates.
 - Native pHash generation, pHash Hamming distance, and thumbnail generation.
 - Animation-aware GIF indexing and upload search using sampled frame content plus motion deltas.
@@ -239,7 +239,7 @@ The response includes:
 - PDF upload responses use `scenes` with `scene_kind: "pdf_page"` and page metadata so each query page can be inspected independently.
 - Matched source video scenes include `full_video_url`, `scene_clip_url`, and `scene_start_seconds`/`scene_end_seconds` so clients can open the source video at the matching time window.
 - Matched source audio records include `full_audio_url` and `scene_start_seconds`/`scene_end_seconds` so clients can play the matched audio bit.
-- Matched source audio records include `audio_analysis` with `speech_detected`, `speech_ratio`, `speech_segments`, `audio_segments`, `recognized_voices`, `tempo_bpm`, `tempo_confidence`, and `tempo_onset_count`.
+- Matched source audio records include `audio_analysis` with `speech_status` (`not_requested` while transcription is off), `speech_detected`, `speech_ratio`, `speech_segments`, `audio_segments`, `recognized_voices`, `tempo_bpm`, `tempo_confidence`, and `tempo_onset_count`.
 - Audio upload responses include `query_audio_analysis` with the same analysis shape for the query audio.
 
 Search accepts server-side metadata filters as query parameters:
@@ -312,6 +312,7 @@ Use this only when it is acceptable to rebuild the index and generated artifacts
 
 Some updates change what indexing stores. The next index run then processes every item again; nothing has to be deleted, and the old records stay searchable until they are replaced. The changes so far, newest first:
 
+- Index profile 12: speech in audio and video now comes from the Whisper model. Before, any sound above a loudness threshold was stored as speech. Without `AUDIO_TRANSCRIPTION_ENABLED=true`, speech is reported as switched off and no voices are recognized.
 - Index profile 11: a missing or failing face model or Tesseract now fails the item. Before, media was stored as if it had no faces or no text. Install Tesseract and download the face models, or set `OCR_ENABLED=false` or `FACE_ANALYSIS_ENABLED=false`.
 - Index profile 10: media is no longer stored with colour vectors in the place of the visual model. Items that were indexed that way get real vectors, or are reported as failed while the model does not work.
 - Index profile 9: `VECTOR_SIZE`, `VISUAL_EMBEDDING_BATCH_SIZE`, `FACE_MIN_CLUSTER_IMAGES`, `AUDIO_TRANSCRIPTION_THREADS`, `AUDIO_TRANSCRIPTION_COMPUTE_TYPE` and `AUDIO_TRANSCRIPTION_PROVIDER` are gone. They had no effect on results. Delete them from `.env`; values that are still set are ignored.
@@ -327,9 +328,9 @@ The sample smoke starts a temporary Docker service stack, downloads any missing 
 
 Video query search and source video indexing use the Rust scene detection crates with the content detector defaults from the `vanalyze` CLI. The service writes per-scene MP4 clips under `UPLOAD_DIR`, samples scene frames according to `VIDEO_FRAME_STRIDE` and `VIDEO_MAX_FRAMES`, and searches/indexes each scene independently. The Rust crates are sufficient for this workflow, but their command-backed FFmpeg runtime requires `ffmpeg` and `ffprobe` on `PATH`.
 
-Audio query search and source audio indexing use FFmpeg to render deterministic spectrogram images, then reuse the same thumbnail, pHash, and vector search pipeline as image media. Audio duration metadata is read with `ffprobe`. Speech activity uses a deterministic RMS voice-activity detector, tempo uses onset detection plus BPM estimation over mono 16 kHz PCM extracted with FFmpeg, and audio bit boundaries are guessed from speech spans, speaker labels, onsets, and maximum bit duration. Recognized voices are stored in a persistent spectral speaker registry; this is a deterministic baseline suitable for matching recurring voices, not a biometric identity guarantee.
+Audio query search and source audio indexing use FFmpeg to render deterministic spectrogram images, then reuse the same thumbnail, pHash, and vector search pipeline as image media. Audio duration metadata is read with `ffprobe`. Tempo uses onset detection plus BPM estimation over mono 16 kHz PCM extracted with FFmpeg, and audio bit boundaries are guessed from speech spans, onsets, and maximum bit duration. Recognized voices are looked up in the parts with speech and stored in a persistent spectral speaker registry; this is a deterministic baseline suitable for matching recurring voices, not a biometric identity guarantee.
 
-Speech in audio and video is transcribed with a managed Whisper bundle when `AUDIO_TRANSCRIPTION_ENABLED` is on. Without it, the transcript fields stay empty.
+Speech in audio and video is transcribed with a managed Whisper bundle when `AUDIO_TRANSCRIPTION_ENABLED` is on. The times of the transcript are also the speech activity, and an empty transcript means that no speech was found. Without transcription, speech is reported as switched off, the transcript fields stay empty and no voices are recognized.
 
 PDF query search and source PDF indexing use Poppler commands. Each source PDF creates one `pdf_document` summary record plus one `pdf_page` record for each rendered page up to `PDF_MAX_PAGES`. PDF text search combines embedded text from `pdftotext` with OCR over rendered pages. The rendered page images reuse the same thumbnail, pHash, and vector search pipeline as other visual media.
 
@@ -408,13 +409,13 @@ and `config/` below the working directory, and `bun dev` uses `.dev-data/app`.
 | `PDF_RENDER_DPI` | `144` | DPI used when rendering PDF pages with Poppler. |
 | `PDF_MAX_PAGES` | `100` | Maximum pages indexed per PDF. |
 | `PDF_SUMMARY_PAGES` | `8` | Maximum rendered pages sampled into the document summary vector. |
-| `AUDIO_TRANSCRIPTION_ENABLED` | `false` | Transcribe speech in audio and video with a managed Whisper bundle. |
+| `AUDIO_TRANSCRIPTION_ENABLED` | `false` | Transcribe speech in audio and video with a managed Whisper bundle. Also decides where there is speech, and is needed to recognize voices. |
 | `AUDIO_TRANSCRIPTION_MODEL_ID` | `openai/whisper-large-v3-turbo` | Hugging Face id of the model. `AUDIO_TRANSCRIPTION_MODEL` is still read as an older name in direct runs. |
 | `AUDIO_TRANSCRIPTION_LANGUAGE` | `en` | Spoken language. |
 | `AUDIO_TRANSCRIPTION_DEVICE` | `auto` | `auto`, `cpu` or `cuda`. |
 | `AUDIO_TRANSCRIPTION_BATCH_CHUNKS`, `AUDIO_TRANSCRIPTION_MAX_BATCH_SIZE` | `true`, `4` | Transcribe several chunks at once, and how many. |
 | `AUDIO_TRANSCRIPTION_AUTO_DOWNLOAD` | `false` | Let the runtime fetch missing files. The model bundle itself has to be downloaded first, from the Models panel or `/api/models`. |
-| `VOICE_REGISTRY_PATH` | `/app/data/recognized-voices.json` | Persistent speaker registry used to recognize recurring voices across audio files. |
+| `VOICE_REGISTRY_PATH` | `/app/data/recognized-voices.json` | Persistent speaker registry used to recognize recurring voices across audio files. Needs `AUDIO_TRANSCRIPTION_ENABLED`. |
 | `SMART_ALBUMS_FILE` | `/app/data/smart-albums.json` | Persistent smart album definitions used by the Albums UI and `/api/smart-albums` endpoints. |
 | `MODEL_BUNDLE_DIR` | `/app/data/models/bundles` | Local model bundle directory used by the capability crates' model stores. |
 | `MODEL_HF_CACHE_DIR` | `/app/data/models/hf-cache` | Optional Hugging Face cache directory for model downloads. |

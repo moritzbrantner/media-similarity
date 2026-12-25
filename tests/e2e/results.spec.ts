@@ -117,6 +117,7 @@ test("renders media-specific result cards", async ({ page }) => {
                 total_seconds: 3,
               },
             ],
+            speech_status: { state: "completed" },
             speech_detected: true,
             speech_ratio: 0.75,
             speech_segments: [],
@@ -226,6 +227,49 @@ test("renders media-specific result cards", async ({ page }) => {
   ).toBeVisible();
   await expect(resultCard(page, "missing-thumb.png").getByText("Dimensions")).toBeVisible();
   await expect(resultCard(page, "missing-thumb.png").locator("img")).toHaveCount(0);
+});
+
+test("tells switched-off speech analysis apart from audio without speech", async ({ page }) => {
+  const audioResult = (filename: string, state: "completed" | "not_requested") =>
+    makeResult({
+      image: {
+        audio_analysis: {
+          audio_segments: [],
+          recognized_voices: [],
+          speech_status: { state },
+          speech_detected: false,
+          speech_ratio: 0,
+          speech_segments: [],
+          tempo_bpm: null,
+          tempo_confidence: 0,
+          tempo_onset_count: 0,
+          transcript_language: null,
+          transcript_segments: [],
+          transcript_text: "",
+        },
+        filename,
+        id: filename,
+        media_kind: "audio",
+        relative_path: filename,
+      },
+      near_duplicate: false,
+    });
+  await mockSearchResponseRoute(
+    page,
+    makeSearchResponse({
+      count: 2,
+      results: [
+        audioResult("switched-off.mp3", "not_requested"),
+        audioResult("silent.mp3", "completed"),
+      ],
+    }),
+  );
+  await page.goto("/");
+
+  await uploadAndSearch(page);
+
+  await expect(resultCard(page, "switched-off.mp3").getByText("Switched off")).toBeVisible();
+  await expect(resultCard(page, "silent.mp3").getByText("Not detected")).toBeVisible();
 });
 
 test("metadata-filtered searches keep requested server-side limit", async ({ page }) => {

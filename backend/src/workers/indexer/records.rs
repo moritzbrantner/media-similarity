@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::Settings;
-use crate::domain::models::ImagePayload;
+use crate::domain::models::{EvidenceStatus, ImagePayload};
 use crate::storage::StoredPoint;
 use crate::workers::sources::SourceImage;
 
@@ -114,7 +114,7 @@ fn payload_analysis_complete(payload: &ImagePayload, settings: &Settings) -> boo
         let Some(analysis) = &payload.audio_analysis else {
             return payload.media_kind == "video_scene";
         };
-        if analysis.speech_detected && analysis.transcript_text.trim().is_empty() {
+        if analysis.speech_status != EvidenceStatus::Completed {
             return false;
         }
     }
@@ -129,7 +129,7 @@ mod tests {
         IndexedSourceRecord,
     };
     use crate::config::Settings;
-    use crate::domain::models::{AudioAnalysis, ImagePayload};
+    use crate::domain::models::{AudioAnalysis, EvidenceStatus, ImagePayload};
     use crate::workers::sources::SourceImage;
 
     fn source_image() -> SourceImage {
@@ -231,8 +231,9 @@ mod tests {
         video.scene_end_seconds = Some(1.0);
         assert!(payload_analysis_complete(&video, &settings));
         video.audio_analysis = Some(AudioAnalysis {
-            speech_detected: true,
-            speech_ratio: 1.0,
+            speech_status: EvidenceStatus::NotRequested,
+            speech_detected: false,
+            speech_ratio: 0.0,
             speech_segments: Vec::new(),
             audio_segments: Vec::new(),
             recognized_voices: Vec::new(),
@@ -244,13 +245,14 @@ mod tests {
             tempo_onset_count: 0,
         });
         assert!(!payload_analysis_complete(&video, &settings));
-        video.audio_analysis.as_mut().unwrap().transcript_text = "scene speech".to_string();
+        video.audio_analysis.as_mut().unwrap().speech_status = EvidenceStatus::Completed;
         assert!(payload_analysis_complete(&video, &settings));
 
         let mut audio = media("audio");
         audio.audio_analysis = Some(AudioAnalysis {
-            speech_detected: true,
-            speech_ratio: 1.0,
+            speech_status: EvidenceStatus::NotRequested,
+            speech_detected: false,
+            speech_ratio: 0.0,
             speech_segments: Vec::new(),
             audio_segments: Vec::new(),
             recognized_voices: Vec::new(),
@@ -262,7 +264,7 @@ mod tests {
             tempo_onset_count: 0,
         });
         assert!(!payload_analysis_complete(&audio, &settings));
-        audio.audio_analysis.as_mut().unwrap().transcript_text = "hello".to_string();
+        audio.audio_analysis.as_mut().unwrap().speech_status = EvidenceStatus::Completed;
         assert!(payload_analysis_complete(&audio, &settings));
     }
 

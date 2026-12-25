@@ -1,4 +1,6 @@
 export type AudioAnalysis = {
+  /** Missing in search results that the browser saved before this field existed. */
+  speech_status?: EvidenceStatus;
   speech_detected: boolean;
   speech_ratio: number;
   speech_segments: AudioSpeechSegment[];
@@ -15,7 +17,7 @@ export type AudioAnalysis = {
 export type AudioSpeechSegment = {
   start_seconds: number;
   end_seconds: number;
-  confidence: number;
+  confidence: number | null;
 };
 
 export type AudioSegmentGuess = {

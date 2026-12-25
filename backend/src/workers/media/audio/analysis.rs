@@ -1,4 +1,4 @@
-//! Speech activity, tempo and segment analysis of decoded samples.
+//! Tempo and segment analysis of decoded samples, with speech as the transcription model heard it.
 
 use std::path::Path;
 use std::process::Command;
@@ -7,16 +7,13 @@ use audio_analysis_core::FrameSpec;
 use audio_analysis_rhythm::{
     detect_onsets, estimate_tempo, onset_envelope, Onset, OnsetDetectorConfig, TempoEstimatorConfig,
 };
-use audio_analysis_speakers::{
-    EnergyVadConfig, EnergyVoiceActivityDetector, SpeakerAudio, VoiceActivityDetector,
-};
 
 use super::command::{check_cancelled, command_error, run_command_output_cancellable};
 use super::speakers::attach_voice_registry;
-use super::transcription::attach_audio_transcription;
+use super::transcription::{transcribe_audio, AudioTranscript};
 use super::{AUDIO_ANALYSIS_MAX_SECONDS, AUDIO_SEGMENT_MIN_SECONDS};
 use crate::config::Settings;
-use crate::domain::models::{AudioAnalysis, AudioSegmentGuess, AudioSpeechSegment};
+use crate::domain::models::{AudioAnalysis, AudioSegmentGuess, AudioSpeechSegment, EvidenceStatus};
 
 const AUDIO_ANALYSIS_SAMPLE_RATE: u32 = 16_000;
 
@@ -37,7 +34,14 @@ pub(super) fn analyze_audio_cancellable(
     let samples =
         extract_mono_f32_samples_cancellable(path, AUDIO_ANALYSIS_SAMPLE_RATE, is_cancelled)?;
     check_cancelled(is_cancelled)?;
-    let mut analysis = analyze_audio_samples(&samples, AUDIO_ANALYSIS_SAMPLE_RATE)
+    // A track without a single sample has nothing to transcribe.
+    let transcript = if samples.is_empty() && settings.audio_transcription_enabled {
+        Some(AudioTranscript::default())
+    } else {
+        transcribe_audio(path, settings)?
+    };
+    check_cancelled(is_cancelled)?;
+    let mut analysis = analyze_audio_samples(&samples, AUDIO_ANALYSIS_SAMPLE_RATE, transcript)
         .map_err(|error| error.to_string())?;
     check_cancelled(is_cancelled)?;
     attach_voice_registry(
@@ -46,8 +50,6 @@ pub(super) fn analyze_audio_cancellable(
         AUDIO_ANALYSIS_SAMPLE_RATE,
         settings,
     )?;
-    check_cancelled(is_cancelled)?;
-    attach_audio_transcription(&mut analysis, path, settings)?;
     Ok(analysis)
 }
 
@@ -95,9 +97,18 @@ fn extract_mono_f32_samples_cancellable(
 fn analyze_audio_samples(
     samples: &[f32],
     sample_rate: u32,
+    transcript: Option<AudioTranscript>,
 ) -> video_analysis_core::Result<AudioAnalysis> {
+    let speech_known = transcript.is_some();
+    let speech_status = if speech_known {
+        EvidenceStatus::Completed
+    } else {
+        EvidenceStatus::NotRequested
+    };
+    let transcript = transcript.unwrap_or_default();
     if sample_rate == 0 || samples.is_empty() {
         return Ok(AudioAnalysis {
+            speech_status,
             speech_detected: false,
             speech_ratio: 0.0,
             speech_segments: Vec::new(),
@@ -112,25 +123,13 @@ fn analyze_audio_samples(
         });
     }
 
-    let audio = SpeakerAudio::mono(samples, sample_rate)?;
-    let mut vad = EnergyVoiceActivityDetector::new(EnergyVadConfig {
-        rms_threshold: 0.01,
-        frame_seconds: 0.03,
-        hop_seconds: 0.01,
-        min_speech_seconds: 0.12,
-        merge_gap_seconds: 0.08,
-    })?;
-    let speech_segments = vad.detect_speech(&audio)?;
     let analyzed_seconds = samples.len() as f64 / sample_rate as f64;
+    let speech_segments = speech_segments(&transcript, analyzed_seconds);
     let speech_seconds = speech_segments
         .iter()
-        .map(|span| span.duration_seconds())
+        .map(|segment| segment.end_seconds - segment.start_seconds)
         .sum::<f64>();
-    let speech_ratio = if analyzed_seconds > f64::EPSILON {
-        (speech_seconds / analyzed_seconds).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
+    let speech_ratio = (speech_seconds / analyzed_seconds).clamp(0.0, 1.0) as f32;
 
     let frame_size = (sample_rate as usize / 20).max(1);
     let hop_size = (sample_rate as usize / 100).max(1);
@@ -144,36 +143,53 @@ fn analyze_audio_samples(
         },
     )?;
     let tempo = estimate_tempo(&onsets, TempoEstimatorConfig::default())?;
-    let speech_segments = speech_segments
-        .into_iter()
-        .map(|span| AudioSpeechSegment {
-            start_seconds: span.start_seconds,
-            end_seconds: span.end_seconds,
-            confidence: span.score.clamp(0.0, 1.0),
-        })
-        .collect::<Vec<_>>();
-    let audio_segments = guess_audio_segments(analyzed_seconds, &speech_segments, &onsets);
+    let audio_segments = guess_audio_segments(
+        analyzed_seconds,
+        speech_known.then_some(speech_segments.as_slice()),
+        &onsets,
+    );
 
     Ok(AudioAnalysis {
-        speech_detected: !speech_segments.is_empty(),
+        speech_status,
+        speech_detected: !transcript.text.is_empty(),
         speech_ratio,
         speech_segments,
         audio_segments,
         recognized_voices: Vec::new(),
-        transcript_text: String::new(),
-        transcript_language: None,
-        transcript_segments: Vec::new(),
+        transcript_text: transcript.text,
+        transcript_language: transcript.language,
+        transcript_segments: transcript.segments,
         tempo_bpm: tempo.bpm.map(|bpm| (bpm * 10.0).round() / 10.0),
         tempo_confidence: tempo.confidence.clamp(0.0, 1.0),
         tempo_onset_count: tempo.onset_count as u32,
     })
 }
 
+/// The timed parts of the transcript, limited to the analysed length.
+fn speech_segments(transcript: &AudioTranscript, analyzed_seconds: f64) -> Vec<AudioSpeechSegment> {
+    transcript
+        .segments
+        .iter()
+        .filter_map(|segment| {
+            let start_seconds = segment.start_seconds?.clamp(0.0, analyzed_seconds);
+            let end_seconds = segment.end_seconds?.clamp(0.0, analyzed_seconds);
+            (end_seconds > start_seconds).then_some(AudioSpeechSegment {
+                start_seconds,
+                end_seconds,
+                confidence: segment.confidence,
+            })
+        })
+        .collect()
+}
+
+/// `speech_segments` is `None` when nobody looked for speech; the kind of sound is then unknown.
 fn guess_audio_segments(
     duration_seconds: f64,
-    speech_segments: &[AudioSpeechSegment],
+    speech_segments: Option<&[AudioSpeechSegment]>,
     onsets: &[Onset],
 ) -> Vec<AudioSegmentGuess> {
+    let speech_known = speech_segments.is_some();
+    let speech_segments = speech_segments.unwrap_or_default();
     if duration_seconds <= 0.0 || !duration_seconds.is_finite() {
         return Vec::new();
     }
@@ -228,7 +244,7 @@ fn guess_audio_segments(
         }
         let kind = if speech_overlap / (end - start) >= 0.35 {
             "speech"
-        } else if onset_count > 0 {
+        } else if speech_known && onset_count > 0 {
             "music_or_sound"
         } else {
             "audio"
@@ -281,20 +297,71 @@ fn speech_overlap_seconds(
 
 #[cfg(test)]
 mod tests {
-    use super::analyze_audio_samples;
+    use super::{analyze_audio_samples, AudioTranscript};
+    use crate::domain::models::{AudioTranscriptSegment, EvidenceStatus};
 
-    #[test]
-    fn audio_analysis_detects_speech_activity() {
-        let sample_rate = 2_000;
-        let samples = (0..sample_rate)
+    const SAMPLE_RATE: u32 = 2_000;
+
+    fn loud_tone(seconds: u32) -> Vec<f32> {
+        (0..SAMPLE_RATE * seconds)
             .map(|index| {
-                let phase = index as f32 * 2.0 * std::f32::consts::PI * 220.0 / sample_rate as f32;
+                let phase = index as f32 * 2.0 * std::f32::consts::PI * 220.0 / SAMPLE_RATE as f32;
                 phase.sin() * 0.2
             })
-            .collect::<Vec<_>>();
-        let analysis = analyze_audio_samples(&samples, sample_rate).unwrap();
+            .collect()
+    }
+
+    #[test]
+    fn a_loud_tone_is_not_reported_as_speech_while_transcription_is_switched_off() {
+        let analysis = analyze_audio_samples(&loud_tone(1), SAMPLE_RATE, None).unwrap();
+
+        assert_eq!(analysis.speech_status, EvidenceStatus::NotRequested);
+        assert!(!analysis.speech_detected);
+        assert!(analysis.speech_segments.is_empty());
+        assert!(analysis
+            .audio_segments
+            .iter()
+            .all(|segment| segment.kind == "audio"));
+    }
+
+    #[test]
+    fn an_empty_transcript_is_a_completed_result_without_speech() {
+        let transcript = Some(AudioTranscript::default());
+        let analysis = analyze_audio_samples(&loud_tone(1), SAMPLE_RATE, transcript).unwrap();
+
+        assert_eq!(analysis.speech_status, EvidenceStatus::Completed);
+        assert!(!analysis.speech_detected);
+        assert_eq!(analysis.speech_ratio, 0.0);
+    }
+
+    #[test]
+    fn speech_spans_come_from_the_transcript() {
+        let segment = |segment_index, start_seconds, end_seconds| AudioTranscriptSegment {
+            segment_index,
+            start_seconds,
+            end_seconds,
+            text: "hello".to_string(),
+            confidence: None,
+        };
+        let transcript = AudioTranscript {
+            text: "hello hello".to_string(),
+            language: Some("en".to_string()),
+            segments: vec![segment(0, Some(1.0), Some(3.0)), segment(1, None, None)],
+        };
+        let analysis = analyze_audio_samples(&loud_tone(4), SAMPLE_RATE, Some(transcript)).unwrap();
+
         assert!(analysis.speech_detected);
-        assert!(analysis.speech_ratio > 0.5);
+        assert_eq!(analysis.speech_ratio, 0.5);
+        assert_eq!(analysis.speech_segments.len(), 1);
+        assert_eq!(analysis.transcript_text, "hello hello");
+        assert_eq!(analysis.transcript_segments.len(), 2);
+        let speech = analysis
+            .audio_segments
+            .iter()
+            .filter(|segment| segment.kind == "speech")
+            .map(|segment| (segment.start_seconds, segment.end_seconds))
+            .collect::<Vec<_>>();
+        assert_eq!(speech, vec![(1.0, 3.0)]);
     }
 
     #[test]
@@ -310,7 +377,7 @@ mod tests {
             }
         }
 
-        let analysis = analyze_audio_samples(&samples, sample_rate).unwrap();
+        let analysis = analyze_audio_samples(&samples, sample_rate, None).unwrap();
         let detected = analysis.tempo_bpm.unwrap();
         assert!(
             (detected - bpm).abs() <= 2.0,
@@ -321,7 +388,7 @@ mod tests {
 
     #[test]
     fn audio_analysis_handles_silence() {
-        let analysis = analyze_audio_samples(&vec![0.0; 2_000], 2_000).unwrap();
+        let analysis = analyze_audio_samples(&vec![0.0; 2_000], 2_000, None).unwrap();
         assert!(!analysis.speech_detected);
         assert_eq!(analysis.speech_ratio, 0.0);
         assert_eq!(analysis.tempo_bpm, None);

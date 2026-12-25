@@ -633,7 +633,7 @@ mod tests {
 
     use super::*;
     use crate::domain::models::{
-        AudioAnalysis, AudioSegmentGuess, FaceBoxPayload, FaceDetectionPayload,
+        AudioAnalysis, AudioSegmentGuess, EvidenceStatus, FaceBoxPayload, FaceDetectionPayload,
     };
     use crate::storage::{MediaSearchFilter, ScoredPoint};
 
@@ -913,6 +913,7 @@ mod tests {
         let mut payload = base_media_payload("audio-1");
         payload.media_kind = "audio".to_string();
         payload.audio_analysis = Some(AudioAnalysis {
+            speech_status: EvidenceStatus::Completed,
             speech_detected: true,
             speech_ratio: 1.0,
             speech_segments: Vec::new(),

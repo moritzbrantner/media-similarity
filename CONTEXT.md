@@ -118,8 +118,9 @@ _Avoid_: durable source data, backup
 The Rust audio/video speech indexing path that transcodes media, runs the
 app-managed ASR model bundle through the native Candle Whisper provider, and
 stores transcript text on the existing media analysis payload used by text
-search. Audio and video query uploads use the same pipeline semantics as
-indexed media.
+search. It is also the only source of speech activity: an empty transcript means
+no speech, and without transcription nothing is said about speech. Audio and
+video query uploads use the same pipeline semantics as indexed media.
 _Avoid_: Python WhisperX runtime, whisper.cpp path, transcript service
 
 **ASR model bundle**:

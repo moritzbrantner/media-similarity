@@ -43,6 +43,7 @@ export function ResultCard({
   tagSaving?: boolean;
 }) {
   const image = result.image;
+  const speechStatus = image.audio_analysis?.speech_status?.state;
   const faces = image.faces ?? [];
   const people = image.people ?? [];
   const photoMetadata = image.photo_metadata;
@@ -115,13 +116,10 @@ export function ResultCard({
             <Metric label="Duration" value={formatDuration(image.duration_ms)} />
           ) : null}
           <PdfPageMetric image={image} />
-          {image.audio_analysis ? (
-            <Metric
-              label="Speech"
-              value={image.audio_analysis.speech_detected ? "Detected" : "Not detected"}
-            />
+          {speechStatus ? (
+            <Metric label="Speech" value={speechLabel(speechStatus, image.audio_analysis)} />
           ) : null}
-          {image.audio_analysis ? (
+          {image.audio_analysis && speechStatus === "completed" ? (
             <Metric label="Speech ratio" value={formatPercent(image.audio_analysis.speech_ratio)} />
           ) : null}
           {image.audio_analysis?.audio_segments?.length ? (
@@ -198,6 +196,17 @@ export function ResultCard({
       </div>
     </article>
   );
+}
+
+function speechLabel(
+  status: string,
+  audio: ResultCardData["image"]["audio_analysis"],
+): "Detected" | "Not detected" | "Switched off" {
+  if (status !== "completed") {
+    return "Switched off";
+  }
+
+  return audio?.speech_detected ? "Detected" : "Not detected";
 }
 
 function PdfPageMetric({ image }: { image: ResultCardData["image"] }) {

@@ -13,46 +13,43 @@ use uuid::Uuid;
 use super::command::{command_error, run_command_output_cancellable};
 use super::AUDIO_ANALYSIS_MAX_SECONDS;
 use crate::config::Settings;
-use crate::domain::models::{AudioAnalysis, AudioTranscriptSegment};
-use crate::workers::media::models::{load_role_bundle, ModelRole};
+use crate::domain::models::AudioTranscriptSegment;
+use crate::workers::media::models::{
+    load_role_bundle, model_failure, model_not_available, ModelRole,
+};
 
 const TRANSCRIPTION_SAMPLE_RATE: u32 = 16_000;
 
-pub(super) fn attach_audio_transcription(
-    analysis: &mut AudioAnalysis,
+/// What the speech model heard. An empty text means that it found no speech.
+#[derive(Debug, Default)]
+pub(super) struct AudioTranscript {
+    pub(super) text: String,
+    pub(super) language: Option<String>,
+    pub(super) segments: Vec<AudioTranscriptSegment>,
+}
+
+/// `None` while transcription is switched off.
+pub(super) fn transcribe_audio(
     path: &Path,
     settings: &Settings,
-) -> Result<(), String> {
-    if !settings.audio_transcription_enabled || !analysis.speech_detected {
-        return Ok(());
+) -> Result<Option<AudioTranscript>, String> {
+    if !settings.audio_transcription_enabled {
+        return Ok(None);
     }
-    let transcript = transcribe_audio(path, settings)?;
-    analysis.transcript_text = transcript.text;
-    analysis.transcript_language = transcript.language;
-    analysis.transcript_segments = transcript.segments;
-    Ok(())
+    run_transcription(path, settings)
+        .map(Some)
+        .map_err(|error| model_failure(ModelRole::AudioTranscription, settings, error))
 }
 
-#[derive(Debug)]
-struct AudioTranscript {
-    text: String,
-    language: Option<String>,
-    segments: Vec<AudioTranscriptSegment>,
-}
-
-fn transcribe_audio(path: &Path, settings: &Settings) -> Result<AudioTranscript, String> {
-    let bundle = load_role_bundle(ModelRole::AudioTranscription, settings)?;
+fn run_transcription(path: &Path, settings: &Settings) -> Result<AudioTranscript, String> {
+    let bundle = load_role_bundle(ModelRole::AudioTranscription, settings)
+        .map_err(|error| model_not_available(ModelRole::AudioTranscription, &error))?;
     let wav_path = transcription_wav_path(settings);
     transcode_for_transcription(path, &wav_path)?;
     let request = native_transcription_request(&wav_path, &bundle.root, settings)?;
-    let result = audio_analysis_transcription::transcribe(request).map_err(|error| {
-        format!(
-            "native audio transcription failed for `{}`: {error}",
-            path.display()
-        )
-    });
+    let result = audio_analysis_transcription::transcribe(request);
     let _ = fs::remove_file(&wav_path);
-    audio_transcript_from_native(result?.transcript)
+    audio_transcript_from_native(result.map_err(|error| error.to_string())?.transcript)
 }
 
 fn native_transcription_request(
@@ -87,13 +84,11 @@ fn native_transcription_request(
 fn audio_transcript_from_native(
     transcript: impl serde::Serialize,
 ) -> Result<AudioTranscript, String> {
-    let transcript: text_transcripts::TranscriptionContract =
-        serde_json::from_value(serde_json::to_value(transcript).map_err(|error| {
-            format!("native audio transcription returned an unsupported transcript: {error}")
-        })?)
-        .map_err(|error| {
-            format!("native audio transcription returned an invalid transcript: {error}")
-        })?;
+    let transcript: text_transcripts::TranscriptionContract = serde_json::from_value(
+        serde_json::to_value(transcript)
+            .map_err(|error| format!("the model returned an unsupported transcript: {error}"))?,
+    )
+    .map_err(|error| format!("the model returned an invalid transcript: {error}"))?;
     let text = transcript
         .text
         .unwrap_or_else(|| {
@@ -107,9 +102,6 @@ fn audio_transcript_from_native(
         })
         .trim()
         .to_string();
-    if text.is_empty() {
-        return Err("native audio transcription produced an empty transcript".to_string());
-    }
     Ok(AudioTranscript {
         text,
         language: transcript.language.clone(),
@@ -280,16 +272,27 @@ mod tests {
     }
 
     #[test]
-    fn native_transcript_mapping_fails_on_empty_transcript() {
-        let error = audio_transcript_from_native(json!({
+    fn an_empty_native_transcript_means_that_no_speech_was_found() {
+        let transcript = audio_transcript_from_native(json!({
             "text": "   ",
-            "segments": [],
+            "segments": [{
+                "index": 0,
+                "startSeconds": 0.0,
+                "endSeconds": 2.0,
+                "text": " ",
+                "isFinal": true
+            }],
         }))
-        .unwrap_err();
+        .unwrap();
 
-        assert_eq!(
-            error,
-            "native audio transcription produced an empty transcript"
-        );
+        assert!(transcript.text.is_empty());
+        assert!(transcript.segments.is_empty());
+    }
+
+    #[test]
+    fn an_invalid_native_transcript_is_an_error() {
+        let error = audio_transcript_from_native(json!({ "segments": "none" })).unwrap_err();
+
+        assert!(error.contains("invalid transcript"), "{error}");
     }
 }
