@@ -61,7 +61,7 @@ search-engine = { git = "https://github.com/moritzbrantner/search-engine", rev =
 
 [dev-dependencies]
 criterion = "=0.8.2"
-iai-callgrind = "=0.16.1"
+iai-callgrind = "=0.16.2"
 tempfile = "=3.27.0"
 
 # Media Intelligence's public downstream OCR contract: this unpublished leaf is
