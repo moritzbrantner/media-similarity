@@ -35,7 +35,7 @@ pub(super) struct PayloadKey {
 pub(super) struct FieldCondition {
     pub(super) key: String,
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
-    pub(super) condition_match: Option<MatchValue>,
+    pub(super) condition_match: Option<Match>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) range: Option<RangeCondition>,
 }
@@ -48,9 +48,12 @@ pub(super) struct RangeCondition {
     pub(super) lte: Option<f64>,
 }
 
+/// What a field has to equal: one value, or any of several keywords.
 #[derive(Clone, Serialize)]
-pub(super) struct MatchValue {
-    pub(super) value: Value,
+#[serde(untagged)]
+pub(super) enum Match {
+    Value { value: Value },
+    Any { any: Vec<String> },
 }
 
 pub(super) fn kind_filter(kind: &'static str) -> Filter {
@@ -132,8 +135,19 @@ pub(super) fn is_empty_condition(key: impl Into<String>) -> Condition {
 pub(super) fn field_condition(key: impl Into<String>, value: impl Into<String>) -> FieldCondition {
     FieldCondition {
         key: key.into(),
-        condition_match: Some(MatchValue {
+        condition_match: Some(Match::Value {
             value: Value::String(value.into()),
+        }),
+        range: None,
+    }
+}
+
+/// The field holds one of `values`.
+pub(super) fn any_of_condition(key: impl Into<String>, values: &[&str]) -> FieldCondition {
+    FieldCondition {
+        key: key.into(),
+        condition_match: Some(Match::Any {
+            any: values.iter().map(|value| (*value).to_string()).collect(),
         }),
         range: None,
     }
@@ -142,7 +156,7 @@ pub(super) fn field_condition(key: impl Into<String>, value: impl Into<String>) 
 fn bool_field_condition(key: impl Into<String>, value: bool) -> FieldCondition {
     FieldCondition {
         key: key.into(),
-        condition_match: Some(MatchValue {
+        condition_match: Some(Match::Value {
             value: Value::Bool(value),
         }),
         range: None,

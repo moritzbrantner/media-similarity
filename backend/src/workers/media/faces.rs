@@ -6,6 +6,7 @@ use image_analysis_detection::{
 };
 use image_analysis_embeddings::{FaceEmbedderBackend, OnnxFaceEmbedder};
 use model_runtime::{ModelBundle, ModelBundleFile, ModelBundleManifest, ModelTask};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -48,16 +49,27 @@ pub struct FaceBox {
     pub height: f32,
 }
 
-/// Finds the faces of a media item with the face models. Nothing is stored. No faces is an ordinary
-/// answer, also when face analysis is switched off; a model that fails or is too slow is an error.
+/// What face analysis knows about a media item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaFaces {
+    /// The face models looked at the whole item: these are all of its faces, possibly none.
+    Analyzed(Vec<DetectedFace>),
+    /// The item was not looked at, because face analysis is switched off or it is audio. Nothing
+    /// is known about its faces.
+    NotAnalyzed,
+}
+
+/// Finds the faces of a media item with the face models. Nothing is stored. An item without faces
+/// is an ordinary answer, and so is one that was not looked at. A model that fails or is too slow
+/// and a cancelled job are errors.
 pub async fn detect_media_faces(
     settings: &Settings,
     media: &DecodedMedia,
     media_id: &str,
     is_cancelled: impl FnMut() -> bool,
-) -> Result<Vec<DetectedFace>, String> {
+) -> Result<MediaFaces, String> {
     if !settings.face_analysis_enabled || media.kind.as_str() == "audio" {
-        return Ok(Vec::new());
+        return Ok(MediaFaces::NotAnalyzed);
     }
 
     let analysis_settings = settings.clone();
@@ -72,35 +84,49 @@ pub async fn detect_media_faces(
         let _ = sender.send(result);
     });
 
-    receive_face_analysis_result(receiver, FACE_ANALYSIS_TIMEOUT, is_cancelled)
-        .await
-        .map_err(|error| match error {
-            FaceAnalysisWorkerError::Cancelled => "job cancelled".to_string(),
-            FaceAnalysisWorkerError::TimedOut(timeout) => format!(
-                "face detection and embedding with `{}` and `{}` failed: timed out after {} \
-                 seconds; {ONNX_TIMEOUT_HINT}",
-                face_detection_spec().name,
-                face_embedding_spec().name,
-                timeout.as_secs()
-            ),
-            FaceAnalysisWorkerError::Disconnected => format!(
-                "face detection and embedding with `{}` and `{}` failed: ended without a result",
-                face_detection_spec().name,
-                face_embedding_spec().name
-            ),
-        })?
+    analyzed_faces(
+        receive_face_analysis_result(receiver, FACE_ANALYSIS_TIMEOUT, is_cancelled).await,
+    )
 }
 
-/// Assigns detected faces to people and stores the face points of a media item.
+/// The faces of an analysis that ran to its end. One that was cancelled, was too slow or failed is
+/// an error and never an item without faces: the stored faces of such an item must stay.
+fn analyzed_faces(
+    finished: Result<Result<Vec<DetectedFace>, String>, FaceAnalysisWorkerError>,
+) -> Result<MediaFaces, String> {
+    let faces = finished.map_err(|error| match error {
+        FaceAnalysisWorkerError::Cancelled => "job cancelled".to_string(),
+        FaceAnalysisWorkerError::TimedOut(timeout) => format!(
+            "face detection and embedding with `{}` and `{}` failed: timed out after {} \
+             seconds; {ONNX_TIMEOUT_HINT}",
+            face_detection_spec().name,
+            face_embedding_spec().name,
+            timeout.as_secs()
+        ),
+        FaceAnalysisWorkerError::Disconnected => format!(
+            "face detection and embedding with `{}` and `{}` failed: ended without a result",
+            face_detection_spec().name,
+            face_embedding_spec().name
+        ),
+    })??;
+    Ok(MediaFaces::Analyzed(faces))
+}
+
+/// Assigns the faces of an analysed media item to people and makes its stored face points match
+/// them: every face found is written, and the face points the item had for other faces are
+/// removed once all of them are written. An item that was not analysed keeps its face points.
 pub async fn store_media_faces(
     settings: &Settings,
     store: &dyn MediaVectorStore,
-    faces: Vec<DetectedFace>,
+    faces: MediaFaces,
     media_id: &str,
     source_uri: Option<String>,
     source_item_uri: Option<String>,
     mut is_cancelled: impl FnMut() -> bool,
 ) -> Result<FaceAnalysis, String> {
+    let MediaFaces::Analyzed(faces) = faces else {
+        return Ok(FaceAnalysis::default());
+    };
     let mut payload_faces = Vec::new();
     for face in faces {
         if is_cancelled() {
@@ -133,11 +159,48 @@ pub async fn store_media_faces(
             .map_err(|error| format!("could not store face `{}`: {error}", payload.face_id))?;
         payload_faces.push(payload);
     }
+    if is_cancelled() {
+        return Err("job cancelled".to_string());
+    }
+    remove_faces_not_found_again(store, media_id, &payload_faces).await?;
 
     let person_clusters = summarize_people(&payload_faces);
     Ok(FaceAnalysis {
         faces: payload_faces,
         person_clusters,
+    })
+}
+
+/// Removes the face points of `media_id` whose faces its latest analysis did not find again.
+/// Left in the store they would keep voting when later faces are assigned to people.
+async fn remove_faces_not_found_again(
+    store: &dyn MediaVectorStore,
+    media_id: &str,
+    found: &[FaceDetectionPayload],
+) -> Result<(), String> {
+    let stored = store
+        .scroll_face_points_by_media_ids(&[media_id.to_string()])
+        .await
+        .map_err(|error| format!("could not look up the stored faces of `{media_id}`: {error}"))?;
+    let gone = stored
+        .into_iter()
+        .filter(|point| {
+            let face_id = point
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("face_id"))
+                .and_then(Value::as_str);
+            !found
+                .iter()
+                .any(|face| Some(face.face_id.as_str()) == face_id)
+        })
+        .map(|point| point.id)
+        .collect::<Vec<_>>();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    store.delete_points(&gone).await.map_err(|error| {
+        format!("could not remove the faces that are gone from `{media_id}`: {error}")
     })
 }
 
@@ -463,8 +526,8 @@ mod tests {
     use image::{ImageBuffer, Rgb};
 
     use super::{
-        detect_media_faces, receive_face_analysis_result, store_media_faces, DetectedFace,
-        FaceAnalysisWorkerError, FaceBox, FaceDetector, SharedFaceBox,
+        analyzed_faces, detect_media_faces, receive_face_analysis_result, store_media_faces,
+        DetectedFace, FaceAnalysisWorkerError, FaceBox, FaceDetector, MediaFaces, SharedFaceBox,
     };
     use crate::config::Settings;
     use crate::storage::qdrant::{QdrantHttpOptions, QdrantImageStore};
@@ -522,7 +585,27 @@ mod tests {
         let switched_off = detect_media_faces(&settings, &one_frame(), "media", || false).await;
 
         assert!(error.contains("the model is not available"), "{error}");
-        assert_eq!(switched_off, Ok(Vec::new()));
+        assert_eq!(switched_off, Ok(MediaFaces::NotAnalyzed));
+    }
+
+    #[test]
+    fn only_an_analysis_that_ran_to_its_end_says_which_faces_an_item_has() {
+        for unfinished in [
+            Err(FaceAnalysisWorkerError::TimedOut(Duration::from_secs(30))),
+            Err(FaceAnalysisWorkerError::Cancelled),
+            Err(FaceAnalysisWorkerError::Disconnected),
+            Ok(Err("the face model failed".to_string())),
+        ] {
+            assert!(
+                analyzed_faces(unfinished.clone()).is_err(),
+                "{unfinished:?}"
+            );
+        }
+
+        assert_eq!(
+            analyzed_faces(Ok(Ok(Vec::new()))),
+            Ok(MediaFaces::Analyzed(Vec::new()))
+        );
     }
 
     #[tokio::test]
@@ -550,7 +633,7 @@ mod tests {
         let error = store_media_faces(
             &Settings::default(),
             &store,
-            vec![face],
+            MediaFaces::Analyzed(vec![face]),
             "media",
             None,
             None,

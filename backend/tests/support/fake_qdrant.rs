@@ -485,8 +485,9 @@ fn payload_matches_filter(point_id: &str, payload: &Value, filter: Option<&Value
             .any(|condition| condition_matches(point_id, payload, condition))
 }
 
-/// Qdrant condition semantics the service relies on: `match`, `range`, `is_empty` (key missing,
-/// null or an empty array), `is_null` (key present with a null value), and physical `has_id`.
+/// Qdrant condition semantics the service relies on: `match` (one value, or any of several),
+/// `range`, `is_empty` (key missing, null or an empty array), `is_null` (key present with a null
+/// value), and physical `has_id`.
 fn condition_matches(point_id: &str, payload: &Value, condition: &Value) -> bool {
     if let Some(ids) = condition.get("has_id").and_then(Value::as_array) {
         return ids.iter().any(|id| id.as_str() == Some(point_id));
@@ -515,6 +516,13 @@ fn condition_matches(point_id: &str, payload: &Value, condition: &Value) -> bool
     let actual = payload_value(payload, key);
     if let Some(expected) = condition.get("match").and_then(|value| value.get("value")) {
         return actual.map(|actual| actual == expected).unwrap_or(false);
+    }
+    if let Some(expected) = condition
+        .get("match")
+        .and_then(|value| value.get("any"))
+        .and_then(Value::as_array)
+    {
+        return actual.is_some_and(|actual| expected.contains(actual));
     }
     if let Some(range) = condition.get("range") {
         let Some(actual) = actual.and_then(Value::as_f64) else {

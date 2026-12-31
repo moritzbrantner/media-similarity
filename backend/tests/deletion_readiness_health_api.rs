@@ -130,6 +130,7 @@ async fn readiness_creates_required_qdrant_payload_indexes() {
         ("id", "keyword"),
         ("source_uri", "keyword"),
         ("source_item_uri", "keyword"),
+        ("media_id", "keyword"),
         ("source_type", "keyword"),
         ("media_kind", "keyword"),
         ("photo_has_gps", "bool"),

@@ -2,7 +2,8 @@ use reqwest::Client;
 use serde_json::Value;
 
 use super::filters::{
-    field_condition, is_empty_condition, kind_filter, media_search_filter, Condition, Filter,
+    any_of_condition, field_condition, is_empty_condition, kind_filter, media_search_filter,
+    Condition, Filter,
 };
 use super::http::{qdrant_base_urls, qdrant_http_client, QdrantHttpOptions};
 use super::points::{
@@ -18,6 +19,9 @@ pub(super) const VISUAL_VECTOR_NAME: &str = "visual";
 pub(super) const FACE_VECTOR_NAME: &str = "face";
 
 const SCROLL_PAGE_SIZE: u32 = 256;
+
+/// How many media ids one request for their face points names.
+const MEDIA_IDS_PER_FACE_SCROLL: usize = 256;
 
 #[derive(Clone)]
 pub struct QdrantImageStore {
@@ -366,26 +370,23 @@ impl MediaVectorStore for QdrantImageStore {
         &self,
         media_ids: &[String],
     ) -> Result<Vec<StoredPoint>, String> {
-        if media_ids.is_empty() {
-            return Ok(Vec::new());
-        }
         let media_ids = media_ids
             .iter()
             .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        Ok(self
-            .scroll_face_points()
-            .await?
+            .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
-            .filter(|point| {
-                point
-                    .payload
-                    .as_ref()
-                    .and_then(|payload| payload.get("media_id"))
-                    .and_then(Value::as_str)
-                    .map(|media_id| media_ids.contains(media_id))
-                    .unwrap_or(false)
-            })
-            .collect())
+            .collect::<Vec<_>>();
+        // Qdrant selects the faces: indexing asks this once for every item it stores.
+        let mut points = Vec::new();
+        for media_ids in media_ids.chunks(MEDIA_IDS_PER_FACE_SCROLL) {
+            let filter = Filter {
+                must: vec![
+                    field_condition("point_kind", "face").into(),
+                    any_of_condition("media_id", media_ids).into(),
+                ],
+            };
+            points.extend(self.scroll_points_with_filter(Some(filter)).await?);
+        }
+        Ok(points)
     }
 }

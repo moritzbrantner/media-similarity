@@ -367,6 +367,11 @@ fn required_payload_indexes() -> &'static [PayloadIndexSpec] {
             field_name: "source_item_uri",
             field_schema: PayloadFieldSchema::Keyword,
         },
+        // Face points name their media item here.
+        PayloadIndexSpec {
+            field_name: "media_id",
+            field_schema: PayloadFieldSchema::Keyword,
+        },
         PayloadIndexSpec {
             field_name: "source_type",
             field_schema: PayloadFieldSchema::Keyword,
@@ -490,6 +495,7 @@ mod tests {
                 ("id", PayloadFieldSchema::Keyword),
                 ("source_uri", PayloadFieldSchema::Keyword),
                 ("source_item_uri", PayloadFieldSchema::Keyword),
+                ("media_id", PayloadFieldSchema::Keyword),
                 ("source_type", PayloadFieldSchema::Keyword),
                 ("media_kind", PayloadFieldSchema::Keyword),
                 ("photo_has_gps", PayloadFieldSchema::Bool),
